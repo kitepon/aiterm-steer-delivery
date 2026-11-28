@@ -18,19 +18,25 @@ import { SteerDeliveryError } from "./errors.js";
 import { liveNodeExecutable } from "./setup-node.js";
 import { submitCodexParentAnswer, type CodexParent, type CodexReceiverRuntime } from "./codex-receiver.js";
 import type { ClaudeParent } from "./claude-receiver.js";
+import type { AntigravityDeliverFn } from "./antigravity-receiver.js";
 import { windowsStartProcessArgumentList } from "./windows.js";
 import type { WaitProcess } from "./cursor-receive.js";
 
-export type ChannelKind = "codex" | "claude" | "cursor" | "background";
+export type ChannelKind = "codex" | "claude" | "cursor" | "antigravity" | "background";
 const uuid = z.uuid();
 
 const channelSchema = z.object({
   schema: z.literal("aiterm-steer.channel.v1"),
   channel_id: z.uuid(),
-  kind: z.enum(["codex", "claude", "cursor", "background"]),
+  kind: z.enum(["codex", "claude", "cursor", "antigravity", "background"]),
   created_at: z.string(),
   codex: z.object({ thread_id: z.uuid(), codex_home: z.string() }).strict().optional(),
   claude: z.object({ session_id: z.uuid(), parent_pid: z.number().int().positive(), parent_started_identity: z.string() }).strict().optional(),
+  antigravity: z.object({
+    conversation_id: z.uuid().optional(),
+    tool_name: z.string().optional(),
+    args_digest: z.string().optional(),
+  }).strict().optional(),
 }).strict();
 export type Channel = z.infer<typeof channelSchema>;
 
@@ -55,7 +61,10 @@ function mkdirs(...dirs: string[]): void { for (const dir of dirs) fs.mkdirSync(
  * 親の会話にchannelを開く。parentは単発配送と同じ方法で特定したもの（codexParentFromRequest、claudeParentFromRequest、
  * cursorParentFromRequest）。Grok等の特定できない親は null を渡し、背景受信だけのchannelにする。
  */
-export function openChannel(profile: ProductProfile, parent: CodexParent | ClaudeParent | { kind: "cursor" } | null): Channel {
+export function openChannel(
+  profile: ProductProfile,
+  parent: CodexParent | ClaudeParent | { kind: "cursor" } | { kind: "antigravity"; conversation_id?: string; tool_name?: string; args_digest?: string } | null,
+): Channel {
   const channel_id = randomUUID();
   const dir = channelDir(profile, channel_id);
   const created_at = new Date().toISOString();
@@ -63,7 +72,14 @@ export function openChannel(profile: ProductProfile, parent: CodexParent | Claud
   if (parent === null) channel = { schema: "aiterm-steer.channel.v1", channel_id, kind: "background", created_at };
   else if ("thread_id" in parent) channel = { schema: "aiterm-steer.channel.v1", channel_id, kind: "codex", created_at, codex: { thread_id: parent.thread_id, codex_home: parent.codex_home } };
   else if (parent.kind === "cursor") channel = { schema: "aiterm-steer.channel.v1", channel_id, kind: "cursor", created_at };
-  else {
+  else if (parent.kind === "antigravity") {
+    const antigravity = {
+      ...(parent.conversation_id !== undefined ? { conversation_id: uuid.parse(parent.conversation_id) } : {}),
+      ...(parent.tool_name !== undefined ? { tool_name: parent.tool_name } : {}),
+      ...(parent.args_digest !== undefined ? { args_digest: parent.args_digest } : {}),
+    };
+    channel = { schema: "aiterm-steer.channel.v1", channel_id, kind: "antigravity", created_at, antigravity };
+  } else {
     // PreToolUse hookが記録した実際の会話と親processに結ぶ。起動時envのsession IDは使わない。
     const request = z.object({ session_id: z.uuid(), parent_pid: z.number().int().positive(), parent_started_identity: z.string() }).loose()
       .parse(JSON.parse(fs.readFileSync(path.join(parent.hook_root, parent.request_id, "request.json"), "utf8")));
@@ -475,4 +491,86 @@ export async function receiveFromChannel(profile: ProductProfile, channelId: str
     }
     await delay(options.poll_ms ?? 250);
   }
+}
+
+// ---- Antigravity ----
+
+/** AntigravityのPostToolUse hookから呼ぶ。未結合のantigravity channelをtool_name・args_digestでconversationIdへ結ぶ。 */
+export function bindAntigravityChannel(
+  profile: ProductProfile,
+  conversationId: string,
+  toolName: string,
+  argsDigest: string,
+  requestId: string | null = null,
+): string | null {
+  const conv = uuid.parse(conversationId);
+  const root = channelRoot(profile);
+  if (!fs.existsSync(root)) return null;
+  const candidates: { channel_id: string; dir: string; created_at: string }[] = [];
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !uuid.safeParse(entry.name).success) continue;
+    if (channelClosed(profile, entry.name)) continue;
+    let channel: Channel;
+    try { channel = readChannel(profile, entry.name); } catch { continue; }
+    if (channel.kind !== "antigravity" || channel.antigravity?.conversation_id) continue;
+    const dir = channelDir(profile, entry.name);
+    if (fs.existsSync(path.join(dir, "bind.json"))) continue;
+    if (channel.antigravity?.tool_name === toolName && channel.antigravity?.args_digest === argsDigest) {
+      candidates.push({ channel_id: entry.name, dir, created_at: channel.created_at });
+    }
+  }
+  candidates.sort((a, b) => a.created_at.localeCompare(b.created_at));
+  for (const candidate of candidates) {
+    try {
+      fs.writeFileSync(
+        path.join(candidate.dir, "bind.json"),
+        JSON.stringify({ conversation_id: conv, request_id: requestId, at: new Date().toISOString() }, null, 2) + "\n",
+        { flag: "wx", mode: 0o600 },
+      );
+      return candidate.channel_id;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+      throw error;
+    }
+  }
+  return null;
+}
+
+function antigravityChannelConversationId(profile: ProductProfile, channel: Channel): string | null {
+  if (channel.antigravity?.conversation_id) return channel.antigravity.conversation_id;
+  const bindFile = path.join(channelDir(profile, channel.channel_id), "bind.json");
+  if (!fs.existsSync(bindFile)) return null;
+  try {
+    return uuid.parse(JSON.parse(fs.readFileSync(bindFile, "utf8")).conversation_id);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Antigravity Sidecarから1巡分呼ぶ。結合済みの開いているantigravity channelから未取得本文をclaimし、`agentapi send-message`で届ける。
+ * 失敗した本文はemitClaimedがunknownとして残し、自動再送しない。
+ */
+export async function drainAntigravityChannels(profile: ProductProfile, deliver: AntigravityDeliverFn): Promise<number> {
+  const root = channelRoot(profile);
+  if (!fs.existsSync(root)) return 0;
+  let delivered = 0;
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !uuid.safeParse(entry.name).success) continue;
+    if (channelClosed(profile, entry.name)) continue;
+    let channel: Channel;
+    try { channel = readChannel(profile, entry.name); } catch { continue; }
+    if (channel.kind !== "antigravity") continue;
+    const conv = antigravityChannelConversationId(profile, channel);
+    if (!conv) continue;
+    const claimed = claimPending(profile, channel.channel_id, "antigravity_sidecar");
+    if (!claimed.length) continue;
+    try {
+      await emitClaimed(claimed, "antigravity_sidecar", texts => deliver(conv, texts.join("\n\n")));
+      delivered += claimed.length;
+    } catch {
+      // emitClaimedがunknownとして記録済み。他のchannelの処理を止めない。
+    }
+  }
+  return delivered;
 }

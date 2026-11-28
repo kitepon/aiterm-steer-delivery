@@ -250,3 +250,164 @@ export function removeCursorParentHooks(profile: ProductProfile, file: string): 
   return "removed";
 }
 
+function cmdQuote(value: string): string {
+  return `"${value.replace(/"/g, '\\"')}"`;
+}
+
+/** Antigravityのhooks.jsonへ書くcommand（Unixはsh -c、Windowsはcmd /c）。 */
+export function antigravityParentHookCommand(hook: HookRuntime, platform: NodeJS.Platform = process.platform): string {
+  const words = [hook.command, hook.script, ...(hook.args ?? [])];
+  if (platform === "win32") return words.map(cmdQuote).join(" ");
+  return words.map(value => shellQuote(value, platform)).join(" ");
+}
+
+function writeJsonAtomicWithBackup(profile: ProductProfile, target: string, next: Record<string, unknown>, errorLabel: string): void {
+  mkdirSync(dirname(target), { recursive: true });
+  const temporary = `${target}.${profile.id}-${randomUUID()}`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+    if (existsSync(target)) copyFileSync(target, `${target}${profile.backup_suffix}`);
+    renameSync(temporary, target);
+  } finally { if (existsSync(temporary)) unlinkSync(temporary); }
+  if (!isDeepStrictEqual(JSON.parse(readFileSync(target, "utf8")), next)) {
+    throw new SetupError("config_readback_failed", `${errorLabel}の読戻しが一致しません`);
+  }
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Antigravityの `~/.gemini/config/hooks.json` へ当製品のPostToolUse hookを登録する。
+ * 他の名前付きグループ（例: `aiterm-native` や利用者hook）はそのまま保持する。
+ */
+export function mergeAntigravityParentHooks(
+  profile: ProductProfile,
+  file: string,
+  hook: HookRuntime,
+  platform: NodeJS.Platform = process.platform,
+): "configured" | "unchanged" {
+  const target = existsSync(file) ? realpathSync(file) : file;
+  let current: Record<string, unknown> = {};
+  if (existsSync(target)) {
+    try { current = JSON.parse(readFileSync(target, "utf8")); }
+    catch { throw new SetupError("config_invalid", "Antigravityのhook設定JSONを読めません"); }
+  } else {
+    try {
+      if (lstatSync(file).isSymbolicLink()) throw new SetupError("config_invalid", "Antigravityのhooks設定symlinkの参照先がありません");
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  }
+  if (!record(current)) throw new SetupError("config_invalid", "Antigravityのhooks設定はobjectである必要があります");
+  const server = escapeRegex(profile.mcp_server);
+  const tools = profile.dispatch_tools.map(escapeRegex).join("|");
+  const matcher = `^(mcp_${server}_(${tools})|mcp__${server}__(${tools})|call_mcp_tool)$`;
+  const groupName = `${profile.id}-steer`;
+  const group = {
+    PostToolUse: [{
+      matcher,
+      hooks: [{
+        type: "command",
+        command: antigravityParentHookCommand(hook, platform),
+        timeout: 15,
+      }],
+    }],
+  };
+  const next = { ...current, [groupName]: group };
+  if (isDeepStrictEqual(current, next)) return "unchanged";
+  writeJsonAtomicWithBackup(profile, target, next, "Antigravityのhook登録");
+  return "configured";
+}
+
+/** Antigravityのhooks.jsonから当製品のSteerグループだけを除く。 */
+export function removeAntigravityParentHooks(profile: ProductProfile, file: string): "removed" | "unchanged" {
+  if (!existsSync(file)) return "unchanged";
+  const target = realpathSync(file);
+  let current: unknown;
+  try { current = JSON.parse(readFileSync(target, "utf8")); }
+  catch { throw new SetupError("config_invalid", "Antigravityのhook設定JSONを読めません"); }
+  if (!record(current)) throw new SetupError("config_invalid", "Antigravityのhook設定を読めません");
+  const groupName = `${profile.id}-steer`;
+  if (!(groupName in current)) return "unchanged";
+  const next = { ...current };
+  delete next[groupName];
+  writeJsonAtomicWithBackup(profile, target, next, "Antigravity hook解除");
+  return "removed";
+}
+
+/**
+ * AntigravityのSteer Sidecar（`sidecars/<id>-steer/sidecar.json`）を配置し、`config.json` で有効化する。
+ * `config.json` の既存設定と他Sidecarの設定は保持する。
+ */
+export function mergeAntigravitySidecar(
+  profile: ProductProfile,
+  sidecarFile: string,
+  configFile: string,
+  sidecar: HookRuntime,
+): "configured" | "unchanged" {
+  const sidecarId = `${profile.id}-steer`;
+  const sidecarTarget = existsSync(sidecarFile) ? realpathSync(sidecarFile) : sidecarFile;
+  const sidecarDoc = {
+    display_name: `${profile.display_name} Steer`,
+    description: `Deliver ${profile.display_name} steer messages to Antigravity conversations via agentapi.`,
+    command: sidecar.command,
+    args: [sidecar.script, ...(sidecar.args ?? [])],
+    restart_policy: "always",
+  };
+  let sidecarChanged = true;
+  if (existsSync(sidecarTarget)) {
+    try { sidecarChanged = !isDeepStrictEqual(JSON.parse(readFileSync(sidecarTarget, "utf8")), sidecarDoc); }
+    catch { sidecarChanged = true; }
+  }
+  if (sidecarChanged) writeJsonAtomicWithBackup(profile, sidecarTarget, sidecarDoc, "Antigravity Sidecar定義");
+
+  const configTarget = existsSync(configFile) ? realpathSync(configFile) : configFile;
+  let currentConfig: Record<string, unknown> = {};
+  if (existsSync(configTarget)) {
+    try { currentConfig = JSON.parse(readFileSync(configTarget, "utf8")); }
+    catch { throw new SetupError("config_invalid", "Antigravityのconfig.jsonを読めません"); }
+  }
+  if (!record(currentConfig) || (currentConfig.sidecars !== undefined && !record(currentConfig.sidecars))) {
+    throw new SetupError("config_invalid", "Antigravityのconfig.json形式を読めません");
+  }
+  const sidecars = { ...(currentConfig.sidecars as Record<string, unknown> | undefined) };
+  const previousEntry = record(sidecars[sidecarId]) ? sidecars[sidecarId] as Record<string, unknown> : {};
+  sidecars[sidecarId] = { ...previousEntry, enabled: true };
+  const nextConfig = { ...currentConfig, sidecars };
+  const configChanged = !isDeepStrictEqual(currentConfig, nextConfig);
+  if (configChanged) writeJsonAtomicWithBackup(profile, configTarget, nextConfig, "Antigravity Sidecar有効化");
+
+  return sidecarChanged || configChanged ? "configured" : "unchanged";
+}
+
+/** AntigravityのSteer Sidecar定義とconfig.jsonの有効化設定を除く。 */
+export function removeAntigravitySidecar(
+  profile: ProductProfile,
+  sidecarFile: string,
+  configFile: string,
+): "removed" | "unchanged" {
+  const sidecarId = `${profile.id}-steer`;
+  let changed = false;
+  if (existsSync(sidecarFile)) {
+    unlinkSync(sidecarFile);
+    changed = true;
+  }
+  if (existsSync(configFile)) {
+    const configTarget = realpathSync(configFile);
+    let currentConfig: unknown;
+    try { currentConfig = JSON.parse(readFileSync(configTarget, "utf8")); }
+    catch { throw new SetupError("config_invalid", "Antigravityのconfig.jsonを読めません"); }
+    if (!record(currentConfig) || (currentConfig.sidecars !== undefined && !record(currentConfig.sidecars))) {
+      throw new SetupError("config_invalid", "Antigravityのconfig.json形式を読めません");
+    }
+    if (record(currentConfig.sidecars) && sidecarId in currentConfig.sidecars) {
+      const sidecars = { ...currentConfig.sidecars };
+      delete sidecars[sidecarId];
+      const nextConfig = { ...currentConfig, sidecars };
+      writeJsonAtomicWithBackup(profile, configTarget, nextConfig, "Antigravity Sidecar解除");
+      changed = true;
+    }
+  }
+  return changed ? "removed" : "unchanged";
+}
+

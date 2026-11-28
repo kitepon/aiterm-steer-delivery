@@ -20,7 +20,7 @@ export interface ProductProfile {
   /** Codexのhook設定と所有記録を置く、per-userの永続設定。 */
   config_root: () => string;
   /** 製品が同梱するhook入口のファイル名。所有するhookの見分けに使い、製品同士で重ならない名前にする。 */
-  hooks: { codex: string; claude: string; cursor: string };
+  hooks: { codex: string; claude: string; cursor: string; antigravity?: string; antigravity_sidecar?: string };
   /** Codex App Serverへ名乗るclient名。 */
   codex_client_name: string;
   /** Codex hook設定のschema名。 */
@@ -48,6 +48,10 @@ export function claudeHookRoot(profile: ProductProfile): string {
 
 export function cursorHookRoot(profile: ProductProfile): string {
   return path.join(profile.state_root(), "cursor-parent-hooks");
+}
+
+export function antigravityHookRoot(profile: ProductProfile): string {
+  return path.join(profile.state_root(), "antigravity-parent-hooks");
 }
 
 export function channelRoot(profile: ProductProfile): string {
