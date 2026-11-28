@@ -7,7 +7,7 @@ import { SteerDeliveryError } from "./errors.js";
 export interface DeliveryEffect {
   delivery_ids: readonly string[];
   stage: "queue" | "dequeue" | "emit" | "wake";
-  vendor: "codex" | "claude" | "cursor";
+  vendor: "codex" | "claude" | "cursor" | "antigravity";
   endpoint: unknown;
   native_context?: unknown;
 }

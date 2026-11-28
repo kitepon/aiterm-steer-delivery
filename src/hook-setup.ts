@@ -250,3 +250,80 @@ export function removeCursorParentHooks(profile: ProductProfile, file: string): 
   return "removed";
 }
 
+function cmdQuote(value: string): string {
+  return `"${value.replace(/"/g, '\\"')}"`;
+}
+
+/** Antigravityのhooks.jsonへ書くcommand（Unixはsh -c、Windowsはcmd /c）。 */
+export function antigravityParentHookCommand(hook: HookRuntime, platform: NodeJS.Platform = process.platform): string {
+  const words = [hook.command, hook.script, ...(hook.args ?? [])];
+  if (platform === "win32") return words.map(cmdQuote).join(" ");
+  return words.map(value => shellQuote(value, platform)).join(" ");
+}
+
+function writeJsonAtomicWithBackup(profile: ProductProfile, target: string, next: Record<string, unknown>, errorLabel: string): void {
+  mkdirSync(dirname(target), { recursive: true });
+  const temporary = `${target}.${profile.id}-${randomUUID()}`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+    if (existsSync(target)) copyFileSync(target, `${target}${profile.backup_suffix}`);
+    renameSync(temporary, target);
+  } finally { if (existsSync(temporary)) unlinkSync(temporary); }
+  if (!isDeepStrictEqual(JSON.parse(readFileSync(target, "utf8")), next)) {
+    throw new SetupError("config_readback_failed", `${errorLabel}の読戻しが一致しません`);
+  }
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Antigravityの `~/.gemini/config/hooks.json` へ当製品のPostToolUse・PreInvocation・Stop hookを登録する。
+ * 他の名前付きグループ（例: `aiterm-native` や利用者hook）はそのまま保持する。
+ */
+export function mergeAntigravityParentHooks(
+  profile: ProductProfile,
+  file: string,
+  hook: HookRuntime,
+  platform: NodeJS.Platform = process.platform,
+): "configured" | "unchanged" {
+  const target = existsSync(file) ? realpathSync(file) : file;
+  let current: Record<string, unknown> = {};
+  if (existsSync(target)) {
+    try { current = JSON.parse(readFileSync(target, "utf8")); }
+    catch { throw new SetupError("config_invalid", "Antigravityのhook設定JSONを読めません"); }
+  } else {
+    try {
+      if (lstatSync(file).isSymbolicLink()) throw new SetupError("config_invalid", "Antigravityのhooks設定symlinkの参照先がありません");
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  }
+  if (!record(current)) throw new SetupError("config_invalid", "Antigravityのhooks設定はobjectである必要があります");
+  const server = escapeRegex(profile.mcp_server);
+  const tools = profile.dispatch_tools.map(escapeRegex).join("|");
+  const matcher = `^(mcp_${server}_(${tools})|mcp__${server}__(${tools})|call_mcp_tool)$`;
+  const groupName = `${profile.id}-steer`;
+  const handler = { type: "command", command: antigravityParentHookCommand(hook, platform), timeout: 15 };
+  // PostToolUseは入れ子（matcher付き）、PreInvocation・Stopは直に並べる（Antigravity内蔵のhooks仕様と実機のaiterm-nativeの形）。
+  const group = { PostToolUse: [{ matcher, hooks: [handler] }], PreInvocation: [handler], Stop: [handler] };
+  const next = { ...current, [groupName]: group };
+  if (isDeepStrictEqual(current, next)) return "unchanged";
+  writeJsonAtomicWithBackup(profile, target, next, "Antigravityのhook登録");
+  return "configured";
+}
+
+/** Antigravityのhooks.jsonから当製品のSteerグループだけを除く。 */
+export function removeAntigravityParentHooks(profile: ProductProfile, file: string): "removed" | "unchanged" {
+  if (!existsSync(file)) return "unchanged";
+  const target = realpathSync(file);
+  let current: unknown;
+  try { current = JSON.parse(readFileSync(target, "utf8")); }
+  catch { throw new SetupError("config_invalid", "Antigravityのhook設定JSONを読めません"); }
+  if (!record(current)) throw new SetupError("config_invalid", "Antigravityのhook設定を読めません");
+  const groupName = `${profile.id}-steer`;
+  if (!(groupName in current)) return "unchanged";
+  const next = { ...current };
+  delete next[groupName];
+  writeJsonAtomicWithBackup(profile, target, next, "Antigravity hook解除");
+  return "removed";
+}

@@ -11,6 +11,7 @@ export class SteerDeliveryError extends Error {
 export class CodexDeliveryError extends SteerDeliveryError {}
 export class ClaudeDeliveryError extends SteerDeliveryError {}
 export class CursorDeliveryError extends SteerDeliveryError {}
+export class AntigravityDeliveryError extends SteerDeliveryError {}
 
 /** setupの失敗。codeは製品のsetup結果のreason_codeになる。 */
 export class SetupError extends Error {

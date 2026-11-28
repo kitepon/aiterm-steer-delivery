@@ -10,8 +10,8 @@
     },
     {
       "file": "steer-receivers.dot",
-      "width": 2064,
-      "height": 721,
+      "width": 2791,
+      "height": 760,
       "svg": true,
       "png": true
     },
@@ -23,5 +23,6 @@
       "png": true
     }
   ],
-  "selfCheck": "passed"
+  "selfCheck": "passed",
+  "renderer_note": "steer-receivers re-rendered 2026-11-28 with @viz-js/viz (Graphviz WASM) + resvg because dot was not installed; other entries are from graphviz 16.1.0"
 }
