@@ -295,7 +295,7 @@ function currentHookOwner(): { pid: number; started_identity: string } | null {
 // 開始時刻は最初とこの間隔でだけ照合する。出す先が終わった直後に同じpidが使い回された時だけ、待機の終わりが最長でこの間隔だけ遅れる。
 const WAITER_OWNER_IDENTITY_RECHECK_MS = 60_000;
 
-/** claude -p とAgent SDKは、asyncRewakeのhookが戻るまで番（と中断）を止める。起こす先が無いので待たない。 */
+/** claude -p とAgent SDK（Aiterm/BellTeamの席を含む）は、asyncRewakeのhookが戻るまで番（と中断）を止める。待たず、今ある本文だけ出す。 */
 function nonInteractiveClaude(env: NodeJS.ProcessEnv): boolean {
   return ["sdk-cli", "sdk-ts", "sdk-py"].includes(env.CLAUDE_CODE_ENTRYPOINT ?? "");
 }
@@ -307,8 +307,14 @@ export async function runClaudeChannelWaiter(profile: ProductProfile, input: unk
     runtime?: { exists: (pid: number) => boolean; identity: (pid: number) => string | undefined } } = {}): Promise<0 | 2> {
   const event = z.object({ session_id: z.uuid() }).loose().parse(input);
   if (!openClaudeChannels(profile, event.session_id).length) return 0;
-  // 待たずに0で終える。未取得の本文はchannelに残り、get_decisionや次の番が取る。
-  if (nonInteractiveClaude(options.env ?? process.env)) return 0;
+  if (nonInteractiveClaude(options.env ?? process.env)) {
+    // 待たずに1回だけ取る。無ければ0。本文は次のPostToolUse/Stop/SessionStartのhookで届く。
+    const claimed = openClaudeChannels(profile, event.session_id).flatMap(channel => claimPending(profile, channel.channel_id, "claude_hook"))
+      .sort((left, right) => left.item.at < right.item.at ? -1 : left.item.at > right.item.at ? 1 : 0);
+    if (!claimed.length) return 0;
+    await emitClaimed(claimed, "claude_hook", texts => emit(texts.join("\n\n")));
+    return 2;
+  }
   const owner = options.owner === undefined ? currentHookOwner() : options.owner;
   const index = sessionIndex(profile, event.session_id);
   const identity = acquireWaiter(index);

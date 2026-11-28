@@ -1,6 +1,6 @@
-## 0.5.4 (2026-11-28)
+## 0.5.5 (2026-11-28)
 
-- The Claude Code waiter (`runClaudeChannelWaiter`) returns 0 at once when the parent runs non-interactively (`CLAUDE_CODE_ENTRYPOINT` is `sdk-cli`, `sdk-ts` or `sdk-py`, which covers `claude -p`). In print mode the `asyncRewake` hook held the turn, and its interrupt, for up to 24 h (Tronie, fox, 11/28). The pending text stays in the channel for the product's other delivery (get_decision / the next turn). Interactive behaviour is unchanged. Public API, hook registration and storage layout do not change. Not reproduced against a live `claude -p` (auth unavailable); the held turn is the observation reported by Tronie.
+- Narrows 0.5.4, which stopped delivering answers to non-interactive Claude parents altogether. When `CLAUDE_CODE_ENTRYPOINT` is `sdk-cli`, `sdk-ts` or `sdk-py` (`claude -p`, Agent SDK, Aiterm/BellTeam stream-json seats), `runClaudeChannelWaiter` no longer waits: it claims the text already pending once, emits it and returns 2, or returns 0 when nothing is pending. The hook therefore never holds a turn or an interrupt, and answers arrive at the next PostToolUse / Stop / SessionStart hook. Interactive behaviour is unchanged. 0.5.4 is superseded; do not use it.
 
 ## 0.5.3 (2026-11-12)
 
