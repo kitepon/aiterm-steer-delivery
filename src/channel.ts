@@ -519,7 +519,7 @@ export function bindAntigravityChannel(
       candidates.push({ channel_id: entry.name, dir, created_at: channel.created_at });
     }
   }
-  candidates.sort((a, b) => a.created_at.localeCompare(b.created_at));
+  candidates.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
   for (const candidate of candidates) {
     try {
       fs.writeFileSync(

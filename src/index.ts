@@ -55,6 +55,7 @@ export {
   antigravityParentSchema, isAntigravityMcpClient, antigravityConfigDir, antigravityHooksFile, antigravityConfigFile,
   antigravityHookGroupName, antigravitySidecarId, antigravitySidecarFile, antigravityParentHooksRegistered, antigravitySidecarEnabled,
   verifyAntigravityParent, antigravityParentFromRequest, antigravityCallDigest, extractAntigravityToolCall,
+  sweepAntigravityPending, resolveAntigravityAgentApi,
   prepareAntigravityDelivery, submitAntigravityParentAnswer, handleAntigravityHook, deliverAntigravityMessage,
   drainAntigravityDeliveries, runAntigravitySidecar,
   type AntigravityParent, type AntigravityCallCorrelation, type AntigravityDeliverOptions, type AntigravityDeliverFn,

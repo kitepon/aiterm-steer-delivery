@@ -138,7 +138,7 @@ function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
   const entries = Object.entries(value as Record<string, unknown>)
     .filter(([, entry]) => entry !== undefined)
-    .sort(([a], [b]) => a.localeCompare(b));
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`).join(",")}}`;
 }
 
@@ -147,6 +147,12 @@ export function antigravityCallDigest(toolName: string, args: unknown): string {
   return createHash("sha256")
     .update(canonicalJson({ tool_name: toolName, args: args ?? {} }))
     .digest("hex");
+}
+
+function parseMaybeJsonObject(value: unknown): unknown {
+  if (typeof value !== "string") return value ?? {};
+  try { return JSON.parse(value); }
+  catch { return value; }
 }
 
 /**
@@ -161,23 +167,79 @@ export function extractAntigravityToolCall(
   if (!record(toolCall) || typeof toolCall.name !== "string") return null;
   const request_id = typeof toolCall.id === "string" && toolCall.id.length > 0 ? toolCall.id : null;
   const name = toolCall.name;
-  const rawArgs = toolCall.args;
+  const rawArgs = parseMaybeJsonObject(toolCall.args);
 
   if (name === "call_mcp_tool" && record(rawArgs)) {
     if (rawArgs.ServerName !== profile.mcp_server || typeof rawArgs.ToolName !== "string") return null;
     if (!profile.dispatch_tools.includes(rawArgs.ToolName)) return null;
-    return { request_id, tool_name: rawArgs.ToolName, args: rawArgs.Arguments ?? {} };
+    return { request_id, tool_name: rawArgs.ToolName, args: parseMaybeJsonObject(rawArgs.Arguments) };
   }
 
   for (const prefix of [`mcp_${profile.mcp_server}_`, `mcp__${profile.mcp_server}__`]) {
     if (name.startsWith(prefix)) {
       const toolName = name.slice(prefix.length);
       if (profile.dispatch_tools.includes(toolName)) {
-        return { request_id, tool_name: toolName, args: rawArgs ?? {} };
+        return { request_id, tool_name: toolName, args: rawArgs };
       }
     }
   }
   return null;
+}
+
+const STALE_PENDING_MS = 24 * 60 * 60 * 1000;
+const DELIVERY_FILES = new Set(["pending.json", "bind.json", "answer.json", "claim.json", "emitted.json", "failed.json"]);
+
+/**
+ * 結合されないまま期限（既定24時間）を過ぎた未結合の単発配送置き場を掃除し、消した件数を返す。
+ * 既に bind.json や answer.json がある置き場には触れない。
+ */
+export function sweepAntigravityPending(hookRoot: string, now: number = Date.now(), staleMs: number = STALE_PENDING_MS): number {
+  const deliveriesRoot = path.join(hookRoot, "deliveries");
+  let entries: fs.Dirent[];
+  try { entries = fs.readdirSync(deliveriesRoot, { withFileTypes: true }); } catch { return 0; }
+  let removed = 0;
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !deliveryIdSchema.safeParse(entry.name).success) continue;
+    const dir = path.join(deliveriesRoot, entry.name);
+    try {
+      if (now - fs.statSync(dir).mtimeMs < staleMs) continue;
+      const names = fs.readdirSync(dir);
+      if (!names.every(name => DELIVERY_FILES.has(name) || name.endsWith(".tmp"))) continue;
+      if (!names.includes("pending.json") || names.includes("bind.json") || names.includes("answer.json")) continue;
+      if (names.some(name => now - fs.statSync(path.join(dir, name)).mtimeMs < staleMs)) continue;
+      fs.rmSync(dir, { recursive: true, force: true });
+      removed += 1;
+    } catch { /* 読めない・消せない置き場は次巡へ */ }
+  }
+  return removed;
+}
+
+/**
+ * `agentapi` 実行先を解決する。
+ * 明示指定 → PATH（Sidecar起動時はAntigravityが自動注入）→ `~/.gemini/antigravity-cli/bin/agentapi`（Windowsは `.exe`/`.cmd` も確認）の順。
+ */
+export function resolveAntigravityAgentApi(options: {
+  command?: string;
+  home?: string;
+  platform?: NodeJS.Platform;
+  envPath?: string;
+} = {}): string {
+  if (options.command !== undefined) return options.command;
+  const platform = options.platform ?? process.platform;
+  const names = platform === "win32" ? ["agentapi.exe", "agentapi.cmd", "agentapi"] : ["agentapi"];
+  const envPath = options.envPath ?? process.env.PATH ?? "";
+  for (const dir of envPath.split(path.delimiter).filter(Boolean)) {
+    for (const name of names) {
+      if (fs.existsSync(path.join(dir, name))) return "agentapi";
+    }
+  }
+  const home = options.home ?? process.env.HOME ?? homedir();
+  const cliBin = path.join(home, ".gemini", "antigravity-cli", "bin");
+  for (const name of names) {
+    const candidate = path.join(cliBin, name);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return "agentapi";
 }
 
 function deliveryDir(hookRoot: string, deliveryId: string): string {
@@ -203,6 +265,7 @@ export function prepareAntigravityDelivery(
       created_at: now,
     });
   }
+  try { sweepAntigravityPending(parent.hook_root); } catch { /* 掃除の失敗で依頼を止めない */ }
 }
 
 export async function submitAntigravityParentAnswer(
@@ -272,7 +335,7 @@ function bindMatchingDelivery(hookRoot: string, conversationId: string, toolName
       }
     } catch { /* 壊れた記録は飛ばす */ }
   }
-  candidates.sort((a, b) => a.created_at.localeCompare(b.created_at));
+  candidates.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
   for (const candidate of candidates) {
     try {
       fs.writeFileSync(
@@ -327,7 +390,7 @@ export async function deliverAntigravityMessage(
   options: AntigravityDeliverOptions = {},
 ): Promise<void> {
   const conv = conversationIdSchema.parse(conversationId);
-  const command = options.command ?? "agentapi";
+  const command = resolveAntigravityAgentApi({ command: options.command, envPath: options.env?.PATH });
   const timeoutMs = options.timeoutMs ?? 30_000;
   await new Promise<void>((resolve, reject) => {
     let settled = false;
@@ -396,7 +459,7 @@ export async function drainAntigravityDeliveries(
       pending.push({ deliveryId: entry.name, dir, conversationId: bound.conversation_id, text: answer.text, created_at: bound.created_at });
     } catch { /* 書き込み途中や不正JSONは次巡へ */ }
   }
-  pending.sort((a, b) => a.created_at.localeCompare(b.created_at));
+  pending.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
   let processed = 0;
   for (const item of pending) {
     const claimFile = path.join(item.dir, "claim.json");

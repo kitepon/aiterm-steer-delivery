@@ -300,3 +300,62 @@ test('channel: antigravity channel を PostToolUse で結び、Sidecar drain で
   assert.equal(await api.drainAntigravityChannels(p, async () => { failCalls += 1; }), 0);
   assert.equal(failCalls, 1);
 });
+
+test('resolveAntigravityAgentApi は明示 → PATH → ~/.gemini/antigravity-cli/bin の順で解決し、Windowsの.exe/.cmdも拾う', t => {
+  const root = fresh(t);
+  assert.equal(api.resolveAntigravityAgentApi({ command: '/custom/agentapi', home: root, envPath: '' }), '/custom/agentapi');
+
+  const cliBin = join(root, '.gemini', 'antigravity-cli', 'bin');
+  mkdirSync(cliBin, { recursive: true });
+  const posixBin = join(cliBin, 'agentapi');
+  writeFileSync(posixBin, '');
+  assert.equal(api.resolveAntigravityAgentApi({ home: root, platform: 'darwin', envPath: '' }), posixBin);
+
+  const winBin = join(cliBin, 'agentapi.exe');
+  writeFileSync(winBin, '');
+  assert.equal(api.resolveAntigravityAgentApi({ home: root, platform: 'win32', envPath: '' }), winBin);
+
+  const pathDir = join(root, 'path-bin');
+  mkdirSync(pathDir, { recursive: true });
+  writeFileSync(join(pathDir, 'agentapi'), '');
+  assert.equal(api.resolveAntigravityAgentApi({ home: root, platform: 'darwin', envPath: pathDir }), 'agentapi');
+});
+
+test('sweepAntigravityPending は期限切れの未結合 pending.json だけを掃除し、結合済みや新しい依頼は残す', t => {
+  const root = fresh(t);
+  const p = makeProfile(root);
+  const hookRoot = api.antigravityHookRoot(p);
+  const oldUnbound = randomUUID();
+  const bound = randomUUID();
+  const freshUnbound = randomUUID();
+
+  api.prepareAntigravityDelivery({ kind: 'antigravity', hook_root: hookRoot }, oldUnbound, { tool_name: 'call_open', args: {} });
+  api.prepareAntigravityDelivery({ kind: 'antigravity', hook_root: hookRoot, conversation_id: randomUUID() }, bound);
+  api.prepareAntigravityDelivery({ kind: 'antigravity', hook_root: hookRoot }, freshUnbound, { tool_name: 'call_open', args: { x: 1 } });
+
+  const future = Date.now() + 25 * 60 * 60 * 1000;
+  // oldUnbound と freshUnbound は両方未結合。future を渡すと両方掃除対象、staleMs を大きくすれば残る。
+  assert.equal(api.sweepAntigravityPending(hookRoot, Date.now(), 24 * 60 * 60 * 1000), 0);
+  assert.equal(api.sweepAntigravityPending(hookRoot, future, 24 * 60 * 60 * 1000), 2);
+  assert.equal(existsSync(join(hookRoot, 'deliveries', oldUnbound)), false);
+  assert.equal(existsSync(join(hookRoot, 'deliveries', freshUnbound)), false);
+  assert.equal(existsSync(join(hookRoot, 'deliveries', bound)), true);
+});
+
+test('空の deliveries / channels では Sidecar drain が deliver を呼ばず即 0 を返し、文字列化された Arguments も抽出できる', async t => {
+  const root = fresh(t);
+  const p = makeProfile(root);
+  let called = 0;
+  assert.equal(await api.drainAntigravityDeliveries(p, api.antigravityHookRoot(p), { deliver: async () => { called += 1; } }), 0);
+  assert.equal(await api.drainAntigravityChannels(p, async () => { called += 1; }), 0);
+  assert.equal(called, 0);
+
+  const lazyStringArgs = api.extractAntigravityToolCall(p, {
+    toolCall: {
+      id: 'toolu_str_1',
+      name: 'call_mcp_tool',
+      args: { ServerName: 'call-bridge', ToolName: 'call_open', Arguments: JSON.stringify({ b: 2, a: 1 }) },
+    },
+  });
+  assert.deepEqual(lazyStringArgs, { request_id: 'toolu_str_1', tool_name: 'call_open', args: { b: 2, a: 1 } });
+});
