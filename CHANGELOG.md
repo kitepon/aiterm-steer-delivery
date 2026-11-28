@@ -1,3 +1,7 @@
+## 0.5.5 (2026-11-28)
+
+- Narrows 0.5.4, which stopped delivering answers to non-interactive Claude parents altogether. When `CLAUDE_CODE_ENTRYPOINT` is `sdk-cli`, `sdk-ts` or `sdk-py` (`claude -p`, Agent SDK, Aiterm/BellTeam stream-json seats), `runClaudeChannelWaiter` no longer waits: it claims the text already pending once, emits it and returns 2, or returns 0 when nothing is pending. The hook therefore never holds a turn or an interrupt, and answers arrive at the next PostToolUse / Stop / SessionStart hook. Interactive behaviour is unchanged. 0.5.4 is superseded; do not use it.
+
 ## 0.5.3 (2026-11-12)
 
 - A Codex App Server request no longer times out while an answer is already waiting in the pipe. When the calling process's event loop was blocked past the deadline (15 s by default), the timer fired before the answer was read and the request failed with `CODEX_RECEIVER_TIMEOUT`. The timer now waits one turn of the loop and rejects only if the request is still pending. Reported by Kiro: a host Aiterm blocked for ~16 s by goal reads made Codex goal reads unavailable.

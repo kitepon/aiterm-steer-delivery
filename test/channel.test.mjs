@@ -56,6 +56,18 @@ test('受信processは本文が届くまで待ち、閉じたら終わる', asyn
   await assert.rejects(sendToChannel(p, channel.channel_id, randomUUID(), 'x'), /CHANNEL_CLOSED/);
 });
 
+test('claude -p・Agent SDK・Aitermの席の親では待たず、今ある本文を1回だけ出して戻る', async t => {
+  const root = fresh(t), p = profile(root), session = randomUUID();
+  const channel = openChannel(p, claudeParent(root, session));
+  for (const entry of ['sdk-cli', 'sdk-ts', 'sdk-py'])
+    assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, () => assert.fail('本文が無い'), { poll_ms: 10, env: { CLAUDE_CODE_ENTRYPOINT: entry } }), 0);
+  await sendToChannel(p, channel.channel_id, randomUUID(), '届ける本文');
+  const out = [];
+  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, text => { out.push(text); }, { poll_ms: 10, env: { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' } }), 2);
+  assert.deepEqual(out, ['届ける本文']);
+  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, () => assert.fail('再送'), { poll_ms: 10, env: { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' } }), 0);
+});
+
 test('Claudeは会話ごとに待機を1つだけ張り、2通目以降も次の待機で届く', async t => {
   const root = fresh(t), p = profile(root), session = randomUUID();
   const channel = openChannel(p, claudeParent(root, session));
