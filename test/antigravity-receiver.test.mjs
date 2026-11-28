@@ -177,12 +177,15 @@ test('wakeAntigravityConversation は agy --conversation <id> -p を起動し、
   const convId = randomUUID();
   const out = join(root, 'argv.txt');
   const fake = join(root, 'agy');
+  // 偽のagyはshell scriptなので、直接起動できないWindowsでは引数の確認を飛ばす（agy無しの確認は全OSで行う）。
+  if (process.platform !== 'win32') {
   writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' "$@" > '${out}'\n`);
   chmodSync(fake, 0o755);
   await api.wakeAntigravityConversation(convId, { command: fake });
   for (let i = 0; i < 100 && !existsSync(out); i += 1) await new Promise(resolve => setTimeout(resolve, 20));
   const argv = readFileSync(out, 'utf8').trim().split('\n');
   assert.deepEqual(argv.slice(0, 3), ['--conversation', convId, '-p']);
+  }
 
   await assert.rejects(api.wakeAntigravityConversation(convId, { command: join(root, 'missing-agy') }), error =>
     error.delivery_code === 'ANTIGRAVITY_CLI_UNAVAILABLE' && error.outcome_unknown === false);
