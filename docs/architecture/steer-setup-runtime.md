@@ -15,7 +15,7 @@
 | Codex設定計画 | codex-setup.ts planCodexParentHooks | 元JSON/他hook/matcher/順序、自製品位置、他hook移動と空く承認keyを計算。書込前に形式/壊れたsymlinkを拒否。changed=falseは作用しない |
 | Codex設定適用 | applyCodexHookPlan/configureCodexSteer | 他hookの既存trust/enabledを新位置へコピー→backup/temp write/readback→空いたkey掃除。自製品を公式hooks/listとconfig APIで承認・readbackしてからproduct configを保存し旧方式解除。途中失敗は一括rollbackせず現在の例外/部分作用を保持 |
 | Codex稼働世代 | configureCodexSteer/assertCodexHookParentCurrent | 導入前のPID/開始時刻をstaleとして保持。同じhome以外は除外できる時だけ除く。status=restart_requiredは返却だけで、実restartを行わない。enable再実行で同一hookを末尾へ動かさない |
-| Claude/Cursor/Antigravity登録 | hook-setup.ts | 自製品の入口を名前境界付きで判定し、他製品と順序を保持。旧args形式/新shell形式、POSIX/PowerShell引用、Claudeの任意SessionStartを保持。Antigravityは名前付きgroup（`<id>-steer`）のPostToolUseとSidecar定義（`sidecar.json`＋`config.json`の`sidecars.<id>-steer.enabled`）を管理し、`aiterm-native`等の他groupを保持。backup→temp rename→deep readback。壊れたJSONを上書きしない |
+| Claude/Cursor/Antigravity登録 | hook-setup.ts | 自製品の入口を名前境界付きで判定し、他製品と順序を保持。旧args形式/新shell形式、POSIX/PowerShell引用、Claudeの任意SessionStartを保持。Antigravityは名前付きgroup（`<id>-steer`）のPostToolUse（matcher付き入れ子）・PreInvocation・Stop（直に並べる）を管理し、`aiterm-native`等の他groupを保持。backup→temp rename→deep readback。壊れたJSONを上書きしない |
 | Aiterm provider | aiterm-provider.ts | 明示cli→setupのdelivery-provider.json→PATH。明示不正先からfallbackしない。CLIを一回spawnしstdin本文、stdout最後の1行schema/okを解釈。timeoutは自分のCLI childだけをkill。開始後のsend不明はoutcome_unknown。Aitermのstate fileを直接書かない |
 
 configureCodexSteerのstatusもreadback APIや消失binary再探索を呼び得るため、純粋file読取だけと説明しない。disableは自製品hook解除/承認key掃除と設定enabled=falseを保存し、必要なら旧方式解除、結果をrestart_requiredとして返す。restart自体はconsumer/利用者の別工程である。

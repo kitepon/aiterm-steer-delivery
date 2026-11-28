@@ -13,12 +13,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { writeJson0600 } from "./files.js";
 import { hookOwnerProcess, processExists, processIsRunning, readProcessIdentities, readProcessLineage } from "./process.js";
-import { channelRoot, type ProductProfile } from "./profile.js";
+import { antigravityHookRoot, channelRoot, type ProductProfile } from "./profile.js";
 import { SteerDeliveryError } from "./errors.js";
 import { liveNodeExecutable } from "./setup-node.js";
 import { submitCodexParentAnswer, type CodexParent, type CodexReceiverRuntime } from "./codex-receiver.js";
 import type { ClaudeParent } from "./claude-receiver.js";
-import type { AntigravityDeliverFn } from "./antigravity-receiver.js";
+import { antigravityConversationActive, wakeAntigravityConversation } from "./antigravity-receiver.js";
 import { windowsStartProcessArgumentList } from "./windows.js";
 import type { WaitProcess } from "./cursor-receive.js";
 
@@ -149,6 +149,7 @@ export async function sendToChannel(profile: ProductProfile, channelId: string, 
     if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new ChannelError("CHANNEL_DELIVERY_DUPLICATE", "同じ配送IDの本文がすでに受信箱にあります");
     throw error;
   } finally { fs.rmSync(temporary, { force: true }); }
+  if (channel.kind === "antigravity") await wakeIdleAntigravityChannel(profile, channel);
   return { state: "queued", queued_submission_id: null };
 }
 
@@ -548,29 +549,32 @@ function antigravityChannelConversationId(profile: ProductProfile, channel: Chan
 }
 
 /**
- * Antigravity Sidecarから1巡分呼ぶ。結合済みの開いているantigravity channelから未取得本文をclaimし、`agentapi send-message`で届ける。
- * 失敗した本文はemitClaimedがunknownとして残し、自動再送しない。
+ * AntigravityのPreInvocation・Stop hookから呼ぶ。この会話に結んだ開いているchannelの未取得本文をclaimし、emittedにして返す。
+ * 本文はhookの出力で会話へ渡るので、出力の書き込み失敗までは見えない（出力前に確定する）。
  */
-export async function drainAntigravityChannels(profile: ProductProfile, deliver: AntigravityDeliverFn): Promise<number> {
+export async function takeAntigravityChannelTexts(profile: ProductProfile, conversationId: string): Promise<string[]> {
   const root = channelRoot(profile);
-  if (!fs.existsSync(root)) return 0;
-  let delivered = 0;
+  if (!fs.existsSync(root)) return [];
+  const texts: string[] = [];
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !uuid.safeParse(entry.name).success) continue;
-    if (channelClosed(profile, entry.name)) continue;
+    if (!entry.isDirectory() || !uuid.safeParse(entry.name).success || channelClosed(profile, entry.name)) continue;
     let channel: Channel;
     try { channel = readChannel(profile, entry.name); } catch { continue; }
-    if (channel.kind !== "antigravity") continue;
-    const conv = antigravityChannelConversationId(profile, channel);
-    if (!conv) continue;
-    const claimed = claimPending(profile, channel.channel_id, "antigravity_sidecar");
+    if (channel.kind !== "antigravity" || antigravityChannelConversationId(profile, channel) !== conversationId) continue;
+    const claimed = claimPending(profile, channel.channel_id, "antigravity_hook");
     if (!claimed.length) continue;
-    try {
-      await emitClaimed(claimed, "antigravity_sidecar", texts => deliver(conv, texts.join("\n\n")));
-      delivered += claimed.length;
-    } catch {
-      // emitClaimedがunknownとして記録済み。他のchannelの処理を止めない。
-    }
+    await emitClaimed(claimed, "antigravity_hook", () => undefined);
+    texts.push(...claimed.map(entry => entry.item.text));
   }
-  return delivered;
+  return texts;
+}
+
+/**
+ * 本文を受信箱に置いた後、結合済みで眠っている（turnの途中でない）antigravity channelの会話を一度起こす。
+ * 起こせなくても本文は受信箱に残り、次のPreInvocationで届く。そのため失敗は送信の失敗にしない。
+ */
+async function wakeIdleAntigravityChannel(profile: ProductProfile, channel: Channel): Promise<void> {
+  const conv = antigravityChannelConversationId(profile, channel);
+  if (!conv || antigravityConversationActive(antigravityHookRoot(profile), conv)) return;
+  try { await wakeAntigravityConversation(conv); } catch { /* 本文は受信箱に残る */ }
 }

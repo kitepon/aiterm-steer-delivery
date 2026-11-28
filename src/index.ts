@@ -52,25 +52,23 @@ export {
 } from "./cursor-receiver.js";
 export { cursorReceiveProcess, runCursorReceive, stdoutOutput, waitProcessCommandLine, type WaitProcess, type ReceiveOutput } from "./cursor-receive.js";
 export {
-  antigravityParentSchema, isAntigravityMcpClient, antigravityConfigDir, antigravityHooksFile, antigravityConfigFile,
-  antigravityHookGroupName, antigravitySidecarId, antigravitySidecarFile, antigravityParentHooksRegistered, antigravitySidecarEnabled,
-  verifyAntigravityParent, antigravityParentFromRequest, antigravityCallDigest, extractAntigravityToolCall,
-  sweepAntigravityPending, resolveAntigravityAgentApi,
-  prepareAntigravityDelivery, submitAntigravityParentAnswer, handleAntigravityHook, deliverAntigravityMessage,
-  drainAntigravityDeliveries, runAntigravitySidecar,
-  type AntigravityParent, type AntigravityCallCorrelation, type AntigravityDeliverOptions, type AntigravityDeliverFn,
+  antigravityParentSchema, isAntigravityMcpClient, antigravityConfigDir, antigravityHooksFile,
+  antigravityHookGroupName, antigravityParentHooksRegistered, verifyAntigravityParent, antigravityParentFromRequest,
+  antigravityCallDigest, extractAntigravityToolCall, sweepAntigravityPending, antigravityConversationActive,
+  resolveAntigravityCli, wakeAntigravityConversation, prepareAntigravityDelivery, submitAntigravityParentAnswer, handleAntigravityHook,
+  type AntigravityParent, type AntigravityCallCorrelation,
 } from "./antigravity-receiver.js";
 export {
   claudeParentHookCommand, claudeParentHookEntries, claudeParentHooksRegistered, claudeParentHookScripts, mergeClaudeParentHooks, removeClaudeParentHooks,
   cursorParentHookCommand, mergeCursorParentHooks, removeCursorParentHooks,
-  antigravityParentHookCommand, mergeAntigravityParentHooks, removeAntigravityParentHooks, mergeAntigravitySidecar, removeAntigravitySidecar,
+  antigravityParentHookCommand, mergeAntigravityParentHooks, removeAntigravityParentHooks,
   commandNamesFile, type HookRuntime,
 } from "./hook-setup.js";
-export { runCodexHookMain, runClaudeHookMain, runCursorHookMain, runCursorReceiveMain, runAntigravityHookMain, runAntigravitySidecarMain, isDirectExecution } from "./hook-main.js";
+export { runCodexHookMain, runClaudeHookMain, runCursorHookMain, runCursorReceiveMain, runAntigravityHookMain, isDirectExecution } from "./hook-main.js";
 export { runChannelReceiveMain } from "./hook-main.js";
 export {
   openChannel, readChannel, channelClosed, closeChannel, sendToChannel, channelDeliveryState, withdrawFromChannel, runClaudeChannelWaiter,
   closeClaudeSessionChannels, channelIdFromResult, channelMarker, handleCursorChannelHook, channelReceiveProcess, receiveFromChannel,
-  bindAntigravityChannel, drainAntigravityChannels,
+  bindAntigravityChannel, takeAntigravityChannelTexts,
   ChannelError, type Channel, type ChannelKind, type ChannelDeliveryState, type ChannelReceiveResult,
 } from "./channel.js";

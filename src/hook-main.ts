@@ -6,10 +6,10 @@ import { antigravityHookRoot, claudeHookRoot, cursorHookRoot, type ProductProfil
 import { runCodexResultHook } from "./codex-hooks.js";
 import { prepareClaudeHookRequest, runClaudeResultHook, closeClaudeParentSession } from "./claude-receiver.js";
 import { handleCursorHook } from "./cursor-receiver.js";
-import { handleAntigravityHook, runAntigravitySidecar, type AntigravityDeliverFn } from "./antigravity-receiver.js";
+import { handleAntigravityHook } from "./antigravity-receiver.js";
 import { withoutBom } from "./files.js";
 import { runCursorReceive } from "./cursor-receive.js";
-import { bindAntigravityChannel, channelReceiveProcess, closeClaudeSessionChannels, drainAntigravityChannels, handleCursorChannelHook, receiveFromChannel, runClaudeChannelWaiter } from "./channel.js";
+import { bindAntigravityChannel, channelReceiveProcess, closeClaudeSessionChannels, handleCursorChannelHook, receiveFromChannel, runClaudeChannelWaiter, takeAntigravityChannelTexts } from "./channel.js";
 import { DeliveryAdmissionError } from "./delivery-effect.js";
 
 async function readStdin(): Promise<string> {
@@ -189,46 +189,19 @@ export async function runChannelReceiveMain(profile: ProductProfile, argv: strin
   }
 }
 
-/** Antigravityが起動する公式PostToolUse hook。MCP呼び出しとconversationIdを結び、常に空JSON `{}` を返す。 */
+/** Antigravityが起動する公式hook（PostToolUse / PreInvocation / Stop）。結合と、届いた回答の差し込み（injectSteps / continue）を行う。 */
 export async function runAntigravityHookMain(profile: ProductProfile, root: string = antigravityHookRoot(profile)): Promise<void> {
   try {
     const input = await readStdin();
-    const output = handleAntigravityHook(profile, input.length ? input : "{}", root, {
-      bindChannel: profile.channels
-        ? (conv, toolName, digest, requestId) => bindAntigravityChannel(profile, conv, toolName, digest, requestId)
-        : undefined,
-    });
+    const output = await handleAntigravityHook(profile, input.length ? input : "{}", root, profile.channels ? {
+      bindChannel: (conv, toolName, digest, requestId) => bindAntigravityChannel(profile, conv, toolName, digest, requestId),
+      takeChannelTexts: conv => takeAntigravityChannelTexts(profile, conv),
+    } : {});
     process.stdout.write(`${JSON.stringify(output)}\n`);
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : "ANTIGRAVITY_PARENT_HOOK_FAILED"}\n`);
     process.stdout.write("{}\n");
     process.exitCode = 1;
-  }
-}
-
-/** Antigravity公式Sidecarから起動する常駐受信入口。SIGINT/SIGTERMまで単発配送とchannelを監視し、agentapiで届ける。 */
-export async function runAntigravitySidecarMain(
-  profile: ProductProfile,
-  options: { hookRoot?: string; pollMs?: number; deliver?: AntigravityDeliverFn } = {},
-): Promise<void> {
-  const controller = new AbortController();
-  const stop = () => controller.abort();
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
-  try {
-    await runAntigravitySidecar(profile, {
-      hookRoot: options.hookRoot,
-      pollMs: options.pollMs,
-      signal: controller.signal,
-      deliver: options.deliver,
-      drainChannels: profile.channels ? deliver => drainAntigravityChannels(profile, deliver) : undefined,
-    });
-  } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : "ANTIGRAVITY_SIDECAR_FAILED"}\n`);
-    process.exitCode = 1;
-  } finally {
-    process.off("SIGINT", stop);
-    process.off("SIGTERM", stop);
   }
 }
 

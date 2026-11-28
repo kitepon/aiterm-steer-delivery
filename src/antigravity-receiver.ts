@@ -1,5 +1,6 @@
-// Antigravity親の受信口。PostToolUse hookでMCP呼び出しとconversationIdを結び、
-// Antigravity公式Sidecarが `agentapi send-message <conversationId> -- <text>` で会話へ届ける（作業中なら差し込み、idleなら新しいturnとして起床）。
+// Antigravity親の受信口（CLI/デスクトップ共通、Sidecarは使わない）。
+// PostToolUse hookがMCP呼び出しとconversationIdを結び、PreInvocation/Stop hookが結合済みの回答を会話へ差し込む（injectSteps / decision:"continue"）。
+// 眠っている会話は `agy --conversation <id> -p` で起こし、起きた最初のPreInvocationが回答を差し込む。
 import * as fs from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
@@ -7,7 +8,7 @@ import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { waitForFileState, withoutBom, writeJson0600 } from "./files.js";
+import { withoutBom, writeJson0600 } from "./files.js";
 import { withDeliveryEffect } from "./delivery-effect.js";
 import { AntigravityDeliveryError } from "./errors.js";
 import { antigravityHookRoot, type ProductProfile } from "./profile.js";
@@ -28,14 +29,6 @@ export interface AntigravityCallCorrelation {
   args: unknown;
 }
 
-export interface AntigravityDeliverOptions {
-  command?: string;
-  timeoutMs?: number;
-  env?: NodeJS.ProcessEnv;
-}
-
-export type AntigravityDeliverFn = (conversationId: string, text: string) => Promise<void>;
-
 /** Antigravity 2.0 / CLI / IDE がMCPのinitializeで名乗るclient名を判定する。 */
 export function isAntigravityMcpClient(clientName: string | undefined): boolean {
   if (clientName === undefined) return false;
@@ -51,77 +44,46 @@ export function antigravityHooksFile(home?: string): string {
   return path.join(antigravityConfigDir(home), "hooks.json");
 }
 
-export function antigravityConfigFile(home?: string): string {
-  return path.join(antigravityConfigDir(home), "config.json");
-}
-
 export function antigravityHookGroupName(profile: ProductProfile): string {
   return `${profile.id}-steer`;
-}
-
-export function antigravitySidecarId(profile: ProductProfile): string {
-  return `${profile.id}-steer`;
-}
-
-export function antigravitySidecarFile(profile: ProductProfile, home?: string): string {
-  return path.join(antigravityConfigDir(home), "sidecars", antigravitySidecarId(profile), "sidecar.json");
 }
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Antigravityのhooks.jsonに当製品のPostToolUse hookが有効な形で登録されているか。 */
+function groupedHandlers(entries: unknown): unknown[] {
+  return Array.isArray(entries) ? entries.flatMap(entry => record(entry) && Array.isArray(entry.hooks) ? entry.hooks : [entry]) : [];
+}
+
+/** Antigravityのhooks.jsonに当製品のPostToolUse・PreInvocation・Stop hookが全て有効な形で登録されているか。 */
 export function antigravityParentHooksRegistered(profile: ProductProfile, document: unknown): boolean {
   const hookFile = profile.hooks.antigravity;
   if (!hookFile || !record(document)) return false;
   const group = document[antigravityHookGroupName(profile)];
   if (!record(group) || group.enabled === false) return false;
-  const postToolUse = group.PostToolUse;
-  if (!Array.isArray(postToolUse)) return false;
-  return postToolUse.some(entry =>
-    record(entry) && Array.isArray(entry.hooks) && entry.hooks.some(handler =>
-      record(handler) && typeof handler.command === "string" && commandNamesFile(handler.command, hookFile),
-    ),
-  );
-}
-
-/** Antigravityのconfig.jsonとsidecar.jsonで当製品のSteer Sidecarが有効になっているか。 */
-export function antigravitySidecarEnabled(profile: ProductProfile, configDocument: unknown, sidecarFile: string): boolean {
-  if (!fs.existsSync(sidecarFile) || !record(configDocument)) return false;
-  const sidecars = configDocument.sidecars;
-  if (!record(sidecars)) return false;
-  const entry = sidecars[antigravitySidecarId(profile)];
-  return record(entry) && entry.enabled === true;
+  return ["PostToolUse", "PreInvocation", "Stop"].every(event =>
+    groupedHandlers(group[event]).some(handler =>
+      record(handler) && typeof handler.command === "string" && commandNamesFile(handler.command, hookFile)));
 }
 
 export function verifyAntigravityParent(
   profile: ProductProfile,
   parent: AntigravityParent,
-  options: { hooksFile?: string; configFile?: string; sidecarFile?: string } = {},
+  options: { hooksFile?: string } = {},
 ): void {
   antigravityParentSchema.parse(parent);
-  const hooksFile = options.hooksFile ?? antigravityHooksFile();
-  const configFile = options.configFile ?? antigravityConfigFile();
-  const sidecarFile = options.sidecarFile ?? antigravitySidecarFile(profile);
+  const unavailable = () => new AntigravityDeliveryError("ANTIGRAVITY_PARENT_HOOK_UNAVAILABLE", `Antigravityのhookが登録されていません。${profile.setup_command}を実行してください`);
   let hooksDoc: unknown;
-  try { hooksDoc = JSON.parse(fs.readFileSync(hooksFile, "utf8")); }
-  catch { throw new AntigravityDeliveryError("ANTIGRAVITY_PARENT_HOOK_UNAVAILABLE", `Antigravityのhookが登録されていません。${profile.setup_command}を実行してください`); }
-  if (!antigravityParentHooksRegistered(profile, hooksDoc)) {
-    throw new AntigravityDeliveryError("ANTIGRAVITY_PARENT_HOOK_UNAVAILABLE", `Antigravityのhookが登録されていません。${profile.setup_command}を実行してください`);
-  }
-  let configDoc: unknown;
-  try { configDoc = JSON.parse(fs.readFileSync(configFile, "utf8")); }
-  catch { throw new AntigravityDeliveryError("ANTIGRAVITY_SIDECAR_UNAVAILABLE", `AntigravityのSteer Sidecarが有効ではありません。${profile.setup_command}を実行してください`); }
-  if (!antigravitySidecarEnabled(profile, configDoc, sidecarFile)) {
-    throw new AntigravityDeliveryError("ANTIGRAVITY_SIDECAR_UNAVAILABLE", `AntigravityのSteer Sidecarが有効ではありません。${profile.setup_command}を実行してください`);
-  }
+  try { hooksDoc = JSON.parse(fs.readFileSync(options.hooksFile ?? antigravityHooksFile(), "utf8")); }
+  catch { throw unavailable(); }
+  if (!antigravityParentHooksRegistered(profile, hooksDoc)) throw unavailable();
 }
 
 export function antigravityParentFromRequest(
   profile: ProductProfile,
   clientName: string | undefined,
-  options: { hookRoot?: string; conversationId?: string; hooksFile?: string; configFile?: string; sidecarFile?: string } = {},
+  options: { hookRoot?: string; conversationId?: string; hooksFile?: string } = {},
 ): AntigravityParent | null {
   if (!isAntigravityMcpClient(clientName)) return null;
   const parent: AntigravityParent = {
@@ -214,34 +176,6 @@ export function sweepAntigravityPending(hookRoot: string, now: number = Date.now
   return removed;
 }
 
-/**
- * `agentapi` 実行先を解決する。
- * 明示指定 → PATH（Sidecar起動時はAntigravityが自動注入）→ `~/.gemini/antigravity-cli/bin/agentapi`（Windowsは `.exe`/`.cmd` も確認）の順。
- */
-export function resolveAntigravityAgentApi(options: {
-  command?: string;
-  home?: string;
-  platform?: NodeJS.Platform;
-  envPath?: string;
-} = {}): string {
-  if (options.command !== undefined) return options.command;
-  const platform = options.platform ?? process.platform;
-  const names = platform === "win32" ? ["agentapi.exe", "agentapi.cmd", "agentapi"] : ["agentapi"];
-  const envPath = options.envPath ?? process.env.PATH ?? "";
-  for (const dir of envPath.split(path.delimiter).filter(Boolean)) {
-    for (const name of names) {
-      if (fs.existsSync(path.join(dir, name))) return "agentapi";
-    }
-  }
-  const home = options.home ?? process.env.HOME ?? homedir();
-  const cliBin = path.join(home, ".gemini", "antigravity-cli", "bin");
-  for (const name of names) {
-    const candidate = path.join(cliBin, name);
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  return "agentapi";
-}
-
 function deliveryDir(hookRoot: string, deliveryId: string): string {
   return path.join(hookRoot, "deliveries", deliveryIdSchema.parse(deliveryId));
 }
@@ -268,12 +202,71 @@ export function prepareAntigravityDelivery(
   try { sweepAntigravityPending(parent.hook_root); } catch { /* 掃除の失敗で依頼を止めない */ }
 }
 
+// shortcut: a turn that crashes without its Stop hook looks busy for this long, so a wake is delayed; upgrade if Antigravity gains a turn-state API.
+const ACTIVE_STALE_MS = 10 * 60 * 1000;
+const WAKE_TEXT = "A Steer answer for this conversation has arrived; it is attached to this turn.";
+
+function activeFile(hookRoot: string, conversationId: string): string {
+  return path.join(hookRoot, "active", `${conversationIdSchema.parse(conversationId)}.json`);
+}
+
+function markActive(hookRoot: string, conversationId: string): void {
+  const file = activeFile(hookRoot, conversationId);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, JSON.stringify({ at: new Date().toISOString() }) + "\n", { mode: 0o600 });
+}
+
+function clearActive(hookRoot: string, conversationId: string): void {
+  fs.rmSync(activeFile(hookRoot, conversationId), { force: true });
+}
+
+/** 会話がturnの途中か。PostToolUse・PreInvocationが印を付け、Stopが外す。 */
+export function antigravityConversationActive(hookRoot: string, conversationId: string, now: number = Date.now(), staleMs: number = ACTIVE_STALE_MS): boolean {
+  try { return now - fs.statSync(activeFile(hookRoot, conversationId)).mtimeMs < staleMs; } catch { return false; }
+}
+
+/** `agy` 実行先。明示指定 → PATH → ~/.local/bin/agy（Windowsは .exe/.cmd も）の順。 */
+export function resolveAntigravityCli(options: { command?: string; home?: string; platform?: NodeJS.Platform; envPath?: string } = {}): string {
+  if (options.command !== undefined) return options.command;
+  const names = (options.platform ?? process.platform) === "win32" ? ["agy.exe", "agy.cmd", "agy"] : ["agy"];
+  for (const dir of (options.envPath ?? process.env.PATH ?? "").split(path.delimiter).filter(Boolean)) {
+    if (names.some(name => fs.existsSync(path.join(dir, name)))) return "agy";
+  }
+  const localBin = path.join(options.home ?? process.env.HOME ?? homedir(), ".local", "bin");
+  for (const name of names) {
+    const candidate = path.join(localBin, name);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return "agy";
+}
+
+/**
+ * 眠っている会話を `agy --conversation <id> -p` で起こす。起動した所までを見て、turnの終わりは待たない
+ * （起きた最初のPreInvocation hookが回答を差し込む）。起動前の欠測は outcome_unknown=false、起動後は自動再送しない。
+ */
+export async function wakeAntigravityConversation(conversationId: string, options: { command?: string; env?: NodeJS.ProcessEnv } = {}): Promise<void> {
+  const conv = conversationIdSchema.parse(conversationId);
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(options.command ?? resolveAntigravityCli(), ["--conversation", conv, "-p", WAKE_TEXT], {
+      stdio: "ignore", windowsHide: true, detached: true, env: options.env ?? process.env,
+    });
+    child.once("error", error => reject(new AntigravityDeliveryError("ANTIGRAVITY_CLI_UNAVAILABLE", `agyを起動できません（${error.message}）`, false)));
+    child.once("spawn", () => { child.unref(); resolve(); });
+  });
+}
+
+function boundConversation(dir: string): string | null {
+  try { return conversationIdSchema.parse(JSON.parse(fs.readFileSync(path.join(dir, "bind.json"), "utf8")).conversation_id); }
+  catch { return null; }
+}
+
 export async function submitAntigravityParentAnswer(
   parent: AntigravityParent,
   deliveryId: string,
   text: string,
   timeoutMs = 86_400_000,
   profile?: ProductProfile,
+  options: { wake?: (conversationId: string) => Promise<void>; pollMs?: number } = {},
 ): Promise<{ queued_submission_id: null }> {
   parent = antigravityParentSchema.parse(parent);
   const id = deliveryIdSchema.parse(deliveryId);
@@ -284,34 +277,31 @@ export async function submitAntigravityParentAnswer(
   } else {
     write();
   }
-  let settled: { ok: true } | { ok: false; code: string; message: string; outcome_unknown: boolean };
-  try {
-    settled = await waitForFileState(dir, () => {
-      if (fs.existsSync(path.join(dir, "emitted.json"))) return { ok: true as const };
-      const failedFile = path.join(dir, "failed.json");
-      if (fs.existsSync(failedFile)) {
-        try {
-          const parsed = JSON.parse(fs.readFileSync(failedFile, "utf8"));
-          return {
-            ok: false as const,
-            code: typeof parsed.code === "string" ? parsed.code : "ANTIGRAVITY_SEND_FAILED",
-            message: typeof parsed.message === "string" ? parsed.message : "Antigravityへの配送結果を確認できません",
-            outcome_unknown: parsed.outcome_unknown === true,
-          };
-        } catch {
-          return { ok: false as const, code: "ANTIGRAVITY_SEND_FAILED", message: "Antigravityへの配送結果を確認できません", outcome_unknown: true };
-        }
-      }
-      return undefined;
-    }, timeoutMs);
-  } catch (error) {
-    if (error instanceof Error && error.message === "WAIT_FOR_FILE_TIMEOUT") {
-      throw new AntigravityDeliveryError("ANTIGRAVITY_PARENT_DELIVERY_UNCLAIMED", "Antigravity Sidecarが時間内に回答を配送しませんでした。回答は保存したままです");
+  const wake = options.wake ?? (conv => wakeAntigravityConversation(conv));
+  const deadline = Date.now() + timeoutMs;
+  let woken = false;
+  for (;;) {
+    if (fs.existsSync(path.join(dir, "emitted.json"))) return { queued_submission_id: null };
+    const failedFile = path.join(dir, "failed.json");
+    if (fs.existsSync(failedFile)) {
+      let parsed: { code?: unknown; message?: unknown; outcome_unknown?: unknown } = {};
+      try { parsed = JSON.parse(fs.readFileSync(failedFile, "utf8")); } catch { parsed = { outcome_unknown: true }; }
+      throw new AntigravityDeliveryError(
+        typeof parsed.code === "string" ? parsed.code : "ANTIGRAVITY_SEND_FAILED",
+        typeof parsed.message === "string" ? parsed.message : "Antigravityへの配送結果を確認できません",
+        parsed.outcome_unknown !== false,
+      );
     }
-    throw error;
+    // turn中ならhookが次のinvocationかStopで取る。turnが無い（または途中で終わった）会話だけを一度起こす。
+    if (!woken) {
+      const conv = parent.conversation_id ?? boundConversation(dir);
+      if (conv && !antigravityConversationActive(parent.hook_root, conv)) { woken = true; await wake(conv); }
+    }
+    if (Date.now() >= deadline) {
+      throw new AntigravityDeliveryError("ANTIGRAVITY_PARENT_DELIVERY_UNCLAIMED", "Antigravityのhookが時間内に回答を取りませんでした。回答は保存したままです");
+    }
+    await delay(options.pollMs ?? 250);
   }
-  if (!settled.ok) throw new AntigravityDeliveryError(settled.code, settled.message, settled.outcome_unknown);
-  return { queued_submission_id: null };
 }
 
 function bindMatchingDelivery(hookRoot: string, conversationId: string, toolName: string, argsDigest: string, requestId: string | null): string | null {
@@ -352,181 +342,101 @@ function bindMatchingDelivery(hookRoot: string, conversationId: string, toolName
   return null;
 }
 
-/**
- * AntigravityのPostToolUse hookから呼ぶ。toolCallの正規化ダイジェストで未結合の単発配送またはchannelをconversationIdへ結ぶ。
- * PostToolUse契約に従い、常に空object `{}` を返す（PreToolUseの権限判定へ干渉しない）。
- */
-export function handleAntigravityHook(
-  profile: ProductProfile,
-  raw: string,
-  hookRoot: string = antigravityHookRoot(profile),
-  options: {
-    bindChannel?: (conversationId: string, toolName: string, argsDigest: string, requestId: string | null) => string | null;
-  } = {},
-): Record<string, unknown> {
-  let parsed: unknown;
-  try { parsed = JSON.parse(withoutBom(raw)); }
-  catch { return {}; }
-  if (!record(parsed)) return {};
-  if (parsed.hookEventName !== "PostToolUse") return {};
-  if (typeof parsed.error === "string" && parsed.error.length > 0) return {};
-  const convParsed = conversationIdSchema.safeParse(parsed.conversationId);
-  if (!convParsed.success) return {};
-  const call = extractAntigravityToolCall(profile, parsed);
-  if (!call) return {};
-  const digest = antigravityCallDigest(call.tool_name, call.args);
-  bindMatchingDelivery(hookRoot, convParsed.data, call.tool_name, digest, call.request_id);
-  options.bindChannel?.(convParsed.data, call.tool_name, digest, call.request_id);
-  return {};
-}
-
-/**
- * Antigravity Sidecar内から公式CLI `agentapi send-message <conversationId> -- <text>` を1回だけ呼ぶ。
- * 起動前の欠測は outcome_unknown=false、起動後のtimeoutや非0終了は到達を否定できないため outcome_unknown=true とし、自動再送しない。
- */
-export async function deliverAntigravityMessage(
-  conversationId: string,
-  text: string,
-  options: AntigravityDeliverOptions = {},
-): Promise<void> {
-  const conv = conversationIdSchema.parse(conversationId);
-  const command = resolveAntigravityAgentApi({ command: options.command, envPath: options.env?.PATH });
-  const timeoutMs = options.timeoutMs ?? 30_000;
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    let started = false;
-    let stderr = "";
-    const finish = (error: Error | null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (error) reject(error); else resolve();
-    };
-    const child = spawn(command, ["send-message", conv, "--", text], {
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-      env: options.env ?? process.env,
-    });
-    const timer = setTimeout(() => {
-      try { child.kill(); } catch { /* 既に終了 */ }
-      finish(new AntigravityDeliveryError("ANTIGRAVITY_SEND_TIMEOUT", "agentapi send-messageの応答が時間内に返りませんでした。自動再送はしていません", true));
-    }, timeoutMs);
-    child.on("spawn", () => { started = true; });
-    child.stderr?.setEncoding("utf8");
-    child.stderr?.on("data", chunk => { if (stderr.length < 2000) stderr += chunk; });
-    child.on("error", error => {
-      if (!started) {
-        finish(new AntigravityDeliveryError("ANTIGRAVITY_AGENTAPI_UNAVAILABLE", `agentapiを起動できません（${error.message}）`, false));
-      } else {
-        finish(new AntigravityDeliveryError("ANTIGRAVITY_SEND_FAILED", `agentapi実行中に失敗しました（${error.message}）`, true));
-      }
-    });
-    child.on("close", (code, signal) => {
-      if (code === 0 && signal === null) {
-        finish(null);
-        return;
-      }
-      const detail = stderr.trim() || (signal ? `signal ${signal}` : `exit ${code}`);
-      finish(new AntigravityDeliveryError("ANTIGRAVITY_SEND_FAILED", `agentapi send-messageが失敗しました（${detail}）。自動再送はしていません`, true));
-    });
-  });
-}
-
-/**
- * 結合済みかつ回答済みの単発配送を1巡分処理する。
- * 排他claim (`wx`) を取った本文だけを配送し、失敗時は failed.json を残して再送しない。
- */
-export async function drainAntigravityDeliveries(
-  profile: ProductProfile,
-  hookRoot: string = antigravityHookRoot(profile),
-  options: { deliver?: AntigravityDeliverFn } = {},
-): Promise<number> {
+/** 結合済みで回答済み、まだ誰も取っていない単発配送をclaimし、この会話へ差し込む本文を返す。失敗は failed.json に残し再送しない。 */
+async function takeBoundAnswers(profile: ProductProfile, hookRoot: string, conversationId: string): Promise<string[]> {
   const deliveriesRoot = path.join(hookRoot, "deliveries");
-  if (!fs.existsSync(deliveriesRoot)) return 0;
-  const deliver = options.deliver ?? ((conv, text) => deliverAntigravityMessage(conv, text));
-  const pending: { deliveryId: string; dir: string; conversationId: string; text: string; created_at: string }[] = [];
+  if (!fs.existsSync(deliveriesRoot)) return [];
+  const ready: { deliveryId: string; dir: string; text: string; at: string }[] = [];
   for (const entry of fs.readdirSync(deliveriesRoot, { withFileTypes: true })) {
     if (!entry.isDirectory() || !deliveryIdSchema.safeParse(entry.name).success) continue;
     const dir = path.join(deliveriesRoot, entry.name);
-    const bindFile = path.join(dir, "bind.json");
-    const answerFile = path.join(dir, "answer.json");
-    if (!fs.existsSync(bindFile) || !fs.existsSync(answerFile)) continue;
-    if (fs.existsSync(path.join(dir, "claim.json")) || fs.existsSync(path.join(dir, "emitted.json")) || fs.existsSync(path.join(dir, "failed.json"))) continue;
+    if (!fs.existsSync(path.join(dir, "answer.json")) || ["claim.json", "emitted.json", "failed.json"].some(name => fs.existsSync(path.join(dir, name)))) continue;
     try {
-      const bound = z.object({ conversation_id: conversationIdSchema, created_at: z.string() }).loose().parse(JSON.parse(fs.readFileSync(bindFile, "utf8")));
-      const answer = z.object({ delivery_id: deliveryIdSchema, text: z.string() }).parse(JSON.parse(fs.readFileSync(answerFile, "utf8")));
-      if (answer.delivery_id !== entry.name) continue;
-      pending.push({ deliveryId: entry.name, dir, conversationId: bound.conversation_id, text: answer.text, created_at: bound.created_at });
-    } catch { /* 書き込み途中や不正JSONは次巡へ */ }
+      const bound = z.object({ conversation_id: conversationIdSchema, created_at: z.string() }).loose().parse(JSON.parse(fs.readFileSync(path.join(dir, "bind.json"), "utf8")));
+      if (bound.conversation_id !== conversationId) continue;
+      const answer = z.object({ delivery_id: deliveryIdSchema, text: z.string() }).parse(JSON.parse(fs.readFileSync(path.join(dir, "answer.json"), "utf8")));
+      if (answer.delivery_id === entry.name) ready.push({ deliveryId: entry.name, dir, text: answer.text, at: bound.created_at });
+    } catch { /* 結合前・書き込み途中・不正JSONは次のinvocationへ */ }
   }
-  pending.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
-  let processed = 0;
-  for (const item of pending) {
+  ready.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  const texts: string[] = [];
+  for (const item of ready) {
     const claimFile = path.join(item.dir, "claim.json");
     try {
-      fs.writeFileSync(claimFile, JSON.stringify({ by: "antigravity_sidecar", pid: process.pid, at: new Date().toISOString() }) + "\n", { flag: "wx", mode: 0o600 });
+      fs.writeFileSync(claimFile, JSON.stringify({ by: "antigravity_hook", pid: process.pid, at: new Date().toISOString() }) + "\n", { flag: "wx", mode: 0o600 });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
       throw error;
     }
     try {
-      await withDeliveryEffect(
-        profile,
-        {
-          vendor: "antigravity",
-          stage: "emit",
-          delivery_ids: [item.deliveryId],
-          endpoint: { kind: "antigravity", hook_root: hookRoot, conversation_id: item.conversationId },
-          native_context: { conversation_id: item.conversationId },
-        },
-        () => deliver(item.conversationId, item.text),
-      );
-      writeJson0600(path.join(item.dir, "emitted.json"), {
-        delivery_id: item.deliveryId,
-        conversation_id: item.conversationId,
-        by: "antigravity_sidecar",
-        at: new Date().toISOString(),
-      });
-      fs.rmSync(claimFile, { force: true });
-      processed += 1;
+      // 本文は戻り値（hookのstdout）でAntigravityへ渡る。stdoutの書き込み失敗までは見えないので、emittedはここで記録する。
+      await withDeliveryEffect(profile, {
+        vendor: "antigravity", stage: "emit", delivery_ids: [item.deliveryId],
+        endpoint: { kind: "antigravity", hook_root: hookRoot, conversation_id: conversationId },
+        native_context: { conversation_id: conversationId },
+      }, () => undefined);
+      writeJson0600(path.join(item.dir, "emitted.json"), { delivery_id: item.deliveryId, conversation_id: conversationId, by: "antigravity_hook", at: new Date().toISOString() });
+      texts.push(item.text);
     } catch (error) {
       const deliveryCode = (error as { delivery_code?: unknown } | null)?.delivery_code;
-      const outcomeUnknown = (error as { outcome_unknown?: unknown } | null)?.outcome_unknown;
       writeJson0600(path.join(item.dir, "failed.json"), {
-        delivery_id: item.deliveryId,
-        conversation_id: item.conversationId,
+        delivery_id: item.deliveryId, conversation_id: conversationId,
         code: typeof deliveryCode === "string" ? deliveryCode : "ANTIGRAVITY_SEND_FAILED",
         message: error instanceof Error ? error.message : String(error),
-        outcome_unknown: outcomeUnknown === false ? false : true,
+        outcome_unknown: (error as { outcome_unknown?: unknown } | null)?.outcome_unknown === false ? false : true,
         at: new Date().toISOString(),
       });
-      fs.rmSync(claimFile, { force: true });
-    }
+    } finally { fs.rmSync(claimFile, { force: true }); }
   }
-  return processed;
+  return texts;
 }
 
 /**
- * Antigravity Sidecarの常駐ループ。単発配送とchannelの未送信本文を監視し、`agentapi send-message` で届ける。
+ * Antigravityが起こす公式hook（PostToolUse / PreInvocation / Stop）の入口。
+ * PostToolUse: dispatch toolの呼び出しをconversationIdへ結ぶ。PreInvocation: 回答を systemMessage として差し込む。
+ * Stop: turnが普通に終わる時だけ、届いた回答があれば continue で続ける（USER_CANCELEDやERRORでは取らない）。
  */
-export async function runAntigravitySidecar(
+export async function handleAntigravityHook(
   profile: ProductProfile,
+  raw: string,
+  hookRoot: string = antigravityHookRoot(profile),
   options: {
-    hookRoot?: string;
-    pollMs?: number;
-    signal?: AbortSignal;
-    deliver?: AntigravityDeliverFn;
-    drainChannels?: (deliver: AntigravityDeliverFn) => Promise<number>;
+    bindChannel?: (conversationId: string, toolName: string, argsDigest: string, requestId: string | null) => string | null;
+    takeChannelTexts?: (conversationId: string) => Promise<string[]>;
   } = {},
-): Promise<void> {
-  const hookRoot = options.hookRoot ?? antigravityHookRoot(profile);
-  const pollMs = options.pollMs ?? 250;
-  const deliver = options.deliver ?? ((conv, text) => deliverAntigravityMessage(conv, text));
-  while (!options.signal?.aborted) {
-    await drainAntigravityDeliveries(profile, hookRoot, { deliver });
-    if (options.drainChannels) await options.drainChannels(deliver);
-    if (options.signal?.aborted) break;
-    try { await delay(pollMs, undefined, { signal: options.signal }); }
-    catch (error) { if ((error as { name?: unknown } | null)?.name === "AbortError") break; throw error; }
+): Promise<Record<string, unknown>> {
+  let parsed: unknown;
+  try { parsed = JSON.parse(withoutBom(raw)); }
+  catch { return {}; }
+  if (!record(parsed)) return {};
+  const conversation = conversationIdSchema.safeParse(parsed.conversationId);
+  if (!conversation.success) return {};
+  const conv = conversation.data;
+  const takeAll = async () => [...await takeBoundAnswers(profile, hookRoot, conv), ...(options.takeChannelTexts ? await options.takeChannelTexts(conv) : [])];
+  switch (parsed.hookEventName) {
+    case "PostToolUse": {
+      markActive(hookRoot, conv);
+      if (typeof parsed.error === "string" && parsed.error.length > 0) return {};
+      const call = extractAntigravityToolCall(profile, parsed);
+      if (!call) return {};
+      const digest = antigravityCallDigest(call.tool_name, call.args);
+      bindMatchingDelivery(hookRoot, conv, call.tool_name, digest, call.request_id);
+      options.bindChannel?.(conv, call.tool_name, digest, call.request_id);
+      return {};
+    }
+    case "PreInvocation": {
+      markActive(hookRoot, conv);
+      const texts = await takeAll();
+      return texts.length ? { injectSteps: texts.map(text => ({ systemMessage: { systemMessage: text } })) } : {};
+    }
+    case "Stop": {
+      if (parsed.terminationReason === "NO_TOOL_CALL") {
+        const texts = await takeAll();
+        if (texts.length) { markActive(hookRoot, conv); return { decision: "continue", reason: texts.join("\n\n") }; }
+      }
+      clearActive(hookRoot, conv);
+      return {};
+    }
+    default: return {};
   }
 }
