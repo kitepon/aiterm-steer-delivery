@@ -1,3 +1,7 @@
+## 0.5.4 (2026-11-28)
+
+- The Claude Code waiter (`runClaudeChannelWaiter`) returns 0 at once when the parent runs non-interactively (`CLAUDE_CODE_ENTRYPOINT` is `sdk-cli`, `sdk-ts` or `sdk-py`, which covers `claude -p`). In print mode the `asyncRewake` hook held the turn, and its interrupt, for up to 24 h (Tronie, fox, 11/28). The pending text stays in the channel for the product's other delivery (get_decision / the next turn). Interactive behaviour is unchanged. Public API, hook registration and storage layout do not change. Not reproduced against a live `claude -p` (auth unavailable); the held turn is the observation reported by Tronie.
+
 ## 0.5.3 (2026-11-12)
 
 - A Codex App Server request no longer times out while an answer is already waiting in the pipe. When the calling process's event loop was blocked past the deadline (15 s by default), the timer fired before the answer was read and the request failed with `CODEX_RECEIVER_TIMEOUT`. The timer now waits one turn of the loop and rejects only if the request is still pending. Reported by Kiro: a host Aiterm blocked for ~16 s by goal reads made Codex goal reads unavailable.
