@@ -32,7 +32,7 @@ jobs:
           code=true
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             changed=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
-            if ! printf '%s\n' "$changed" | grep -qvE '\.(md|txt|png|jpe?g|gif|svg|webp)$|^LICENSE$|^docs/'; then
+            if ! printf '%s\n' "$changed" | grep -qvE '\.(md|txt|png|jpe?g|gif|svg|webp)$|^LICENSE$'; then
               code=false
               echo "Docs/assets-only change; skipping install and tests."
             fi
@@ -51,18 +51,17 @@ jobs:
         run: npm run build
       - name: Fetch testgate (pull request only)
         if: steps.diff.outputs.code == 'true' && github.event_name == 'pull_request'
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          repository: kitepon/testgate
-          ref: a847b74301bb1324c9c64739795113c3f3637a1d # v0.3.37
-          path: _testgate
+        shell: bash
+        run: |
+          rm -rf "${{ runner.temp }}/testgate" && git init -q "${{ runner.temp }}/testgate" && git -C "${{ runner.temp }}/testgate" fetch -q --depth 1 https://github.com/kitepon/testgate.git a847b74301bb1324c9c64739795113c3f3637a1d && git -C "${{ runner.temp }}/testgate" checkout -q FETCH_HEAD
       # PRは変更に関わる試験だけ。push/dispatchはTESTGATE_FULLを使わず単一ランナーをそのまま全件流す。
       - name: Test (affected only)
         if: steps.diff.outputs.code == 'true' && github.event_name == 'pull_request'
-        run: node _testgate/bin/testgate.mjs run --base "origin/${{ github.base_ref }}" -- node --test test/*.test.mjs
+        shell: bash
+        run: node "${{ runner.temp }}/testgate/bin/testgate.mjs" run --base "origin/${{ github.base_ref }}" -- node --test 'test/*.test.mjs'
       - name: Test (all)
         if: steps.diff.outputs.code == 'true' && github.event_name != 'pull_request'
-        run: node --test test/*.test.mjs
+        run: node --test 'test/*.test.mjs'
 
   publish:
     if: ${{ startsWith(github.ref, 'refs/tags/v') }}
