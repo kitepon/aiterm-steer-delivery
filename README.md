@@ -256,7 +256,7 @@ Success is `{"ok":true,...}`. Failure is `{"ok":false,"code":...,"message":...,"
 
 ```sh
 npm ci
-npm test   # builds with tsc, then runs node --test
+npm run build && npm test   # tsc build; npm test runs testgate diff-scoped node --test (TESTGATE_FULL=1 or --full for all)
 ```
 
 CI runs the tests on Ubuntu, macOS, and Windows. Pushing a `v<version>` tag publishes to npm with provenance. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
