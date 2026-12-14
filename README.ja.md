@@ -239,7 +239,7 @@ aiterm-steer-delivery --profile profile.json codex setup  <enable|disable|status
 
 ```sh
 npm ci
-npm test   # tsc でビルドしてから node --test を実行します
+npm run build && npm test   # tsc でビルド。npm test は testgate の差分実行（TESTGATE_FULL=1 か --full で全件）
 ```
 
 CI は Ubuntu、macOS、Windows で試験します。`v<version>` のタグを push すると、provenance 付きで npm に公開されます。変更の記録は [CHANGELOG.md](CHANGELOG.md) にあります。
