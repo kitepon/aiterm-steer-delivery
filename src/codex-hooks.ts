@@ -22,7 +22,7 @@ export async function runCodexResultHook(profile: ProductProfile, input: unknown
   if (!config?.enabled) { await emit({}); return; }
   const home = options.codex_home ?? realCodexHome();
   if (fs.realpathSync(home) !== fs.realpathSync(config.codex_home)) {
-    throw new CodexDeliveryError("CODEX_HOOK_HOME_MISMATCH", "hookと配送設定のCodex環境が一致しません");
+    throw new CodexDeliveryError("CODEX_HOOK_HOME_MISMATCH", "The Codex environment of the hook and the delivery settings do not match");
   }
   const directory = codexInputDirectory(root, home, event.session_id);
   const pending = path.join(directory, "pending");
@@ -31,7 +31,7 @@ export async function runCodexResultHook(profile: ProductProfile, input: unknown
   fs.mkdirSync(claims, { recursive: true, mode: 0o700 });
   const taken: { file: string; delivery_id: string; text: string }[] = [];
   const own = options.identity ? options.identity() : readProcessIdentities([process.pid])[0];
-  if (!own || own.started_identity === null) throw new CodexDeliveryError("CODEX_HOOK_PROCESS_UNAVAILABLE", "受信hookのprocessを確認できません");
+  if (!own || own.started_identity === null) throw new CodexDeliveryError("CODEX_HOOK_PROCESS_UNAVAILABLE", "Cannot confirm the receiving hook process");
   const identity = { pid: own.pid, started_identity: own.started_identity };
   try {
     await withCodexReceiver(profile, { thread_id: event.session_id, codex_home: home }, async request => {
@@ -41,7 +41,7 @@ export async function runCodexResultHook(profile: ProductProfile, input: unknown
       do {
         const page = await request("thread/queue/list", { threadId: event.session_id, cursor, limit: 100 });
         if (!Array.isArray(page?.data) || !(page.nextCursor === null || typeof page.nextCursor === "string")) {
-          throw new CodexDeliveryError("CODEX_HOOK_QUEUE_INVALID", "公式キューの一覧応答を認識できません");
+          throw new CodexDeliveryError("CODEX_HOOK_QUEUE_INVALID", "Cannot recognize the official queue list response");
         }
         entries.push(...page.data); cursor = page.nextCursor;
       } while (cursor);
@@ -62,7 +62,7 @@ export async function runCodexResultHook(profile: ProductProfile, input: unknown
         catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
         const text = entry.input?.length === 1 && entry.input[0].type === "text" ? entry.input[0].text : undefined;
         if (owner.delivery_id !== id.data || owner.thread_id !== event.session_id || typeof text !== "string" || answerDigest(text) !== owner.text_sha256) {
-          throw new CodexDeliveryError("CODEX_HOOK_INPUT_CHANGED", `${profile.display_name}の配送記録とキュー本文が一致しません。取り出していません`);
+          throw new CodexDeliveryError("CODEX_HOOK_INPUT_CHANGED", `The delivery record of ${profile.display_name} does not match the queue text. Nothing was taken out`);
         }
         const file = path.join(claims, `${id.data}.json`);
         // 同時hookが同じ回答を取り出すことを防ぎ、中断したclaimは自動再送しない。
@@ -76,7 +76,7 @@ export async function runCodexResultHook(profile: ProductProfile, input: unknown
         const result = await withDeliveryEffect(profile, { vendor: "codex", stage: "dequeue", delivery_ids: [id.data],
           endpoint: { thread_id: event.session_id, codex_home: home }, native_context: { session_id: event.session_id, turn_id: event.turn_id, hook_event_name: event.hook_event_name } },
         () => request("thread/queue/delete", { threadId: event.session_id, queuedSubmissionId: entry.id }));
-        if (typeof result?.deleted !== "boolean") throw new CodexDeliveryError("CODEX_HOOK_QUEUE_INVALID", "キュー削除の結果を確認できません", true);
+        if (typeof result?.deleted !== "boolean") throw new CodexDeliveryError("CODEX_HOOK_QUEUE_INVALID", "Cannot confirm the result of the queue deletion", true);
         if (!result.deleted) {
           writeHookJson(file, { ...owner, state: "not_in_queue", turn_id: event.turn_id });
           taken.pop();

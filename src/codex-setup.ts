@@ -34,23 +34,23 @@ export type CodexHookPlan = { target: string; current: any; next: any; changed: 
 /** 自製品のhookを置換・解除した後のhooks.jsonと、他のhookの位置の動きを計算する（書き込まない）。 */
 export function planCodexParentHooks(file: string, command: string | null, previousCommand?: string): CodexHookPlan {
   if (!fs.existsSync(file)) {
-    try { if (fs.lstatSync(file).isSymbolicLink()) throw new SetupError("codex_hook_config_invalid", "hook設定symlinkの参照先がありません"); }
+    try { if (fs.lstatSync(file).isSymbolicLink()) throw new SetupError("codex_hook_config_invalid", "The target of the hook settings symlink does not exist"); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   }
   const target = fs.existsSync(file) ? fs.realpathSync(file) : file;
   let current: any = {};
   if (fs.existsSync(target)) {
     try { current = JSON.parse(fs.readFileSync(target, "utf8")); }
-    catch { throw new SetupError("codex_hook_config_invalid", "Codexのhook設定JSONを読めません"); }
+    catch { throw new SetupError("codex_hook_config_invalid", "Cannot read the Codex hook settings JSON"); }
   }
   const object = (value: any) => value && typeof value === "object" && !Array.isArray(value);
-  if (!object(current) || (current.hooks !== undefined && !object(current.hooks))) throw new SetupError("codex_hook_config_invalid", "Codexのhooks設定を読めません");
+  if (!object(current) || (current.hooks !== undefined && !object(current.hooks))) throw new SetupError("codex_hook_config_invalid", "Cannot read the Codex hooks settings");
   const hooks = { ...current.hooks };
   const moves: CodexHookMove[] = [];
   const ownedAt: { event: string; at: [number, number] }[] = [];
   for (const event of ["PostToolUse", "Stop"]) {
     const groups = hooks[event] ?? [];
-    if (!Array.isArray(groups) || groups.some(group => !object(group) || !Array.isArray(group.hooks))) throw new SetupError("codex_hook_config_invalid", `${event}のhook設定を読めません`);
+    if (!Array.isArray(groups) || groups.some(group => !object(group) || !Array.isArray(group.hooks))) throw new SetupError("codex_hook_config_invalid", `Cannot read the hook settings of ${event}`);
     const owned = (hook: any) => hook?.type === "command" && ((command !== null && hook.command === command) || (!!previousCommand && hook.command === previousCommand));
     const before = new Map<unknown, [number, number]>();
     groups.forEach((group: any, g: number) => group.hooks.forEach((hook: any, h: number) => { if (!owned(hook)) before.set(hook, [g, h]); else ownedAt.push({ event, at: [g, h] }); }));
@@ -82,7 +82,7 @@ export function writeCodexHookPlan(profile: ProductProfile, plan: CodexHookPlan)
   if (!plan.changed) return false;
   if (fs.existsSync(plan.target)) fs.copyFileSync(plan.target, `${plan.target}${profile.backup_suffix}`);
   writeHookJson(plan.target, plan.next);
-  if (!isDeepStrictEqual(JSON.parse(fs.readFileSync(plan.target, "utf8")), plan.next)) throw new SetupError("codex_hook_readback_failed", "Codex hookの読戻しが一致しません");
+  if (!isDeepStrictEqual(JSON.parse(fs.readFileSync(plan.target, "utf8")), plan.next)) throw new SetupError("codex_hook_readback_failed", "The Codex hook read-back does not match");
   return true;
 }
 
@@ -104,7 +104,7 @@ export async function applyCodexHookPlan(profile: ProductProfile, plan: CodexHoo
     writeCodexHookPlan(profile, plan);
     if (plan.owned.length) {
       await cleanVacatedTrust(profile, plan, codexHome, executable).catch(error => {
-        process.stderr.write(`${profile.id}: 外したhookの承認記録を消せませんでした（${error instanceof Error ? error.message : String(error)}）\n`);
+        process.stderr.write(`${profile.id}: could not delete the approval record of the removed hook (${error instanceof Error ? error.message : String(error)})\n`);
       });
     }
     return true;
@@ -113,7 +113,7 @@ export async function applyCodexHookPlan(profile: ProductProfile, plan: CodexHoo
     const listed = await request("hooks/list", { cwds: [codexHome] });
     const source = fs.realpathSync(plan.target);
     const sample = (listed?.data?.[0]?.hooks ?? []).find((hook: any) => hook.sourcePath === source && typeof hook.key === "string");
-    if (!sample) throw new SetupError("codex_hook_schema_unknown", "公式APIでhookの鍵を確認できません");
+    if (!sample) throw new SetupError("codex_hook_schema_unknown", "Cannot confirm the hook key through the official API");
     const prefix = String(sample.key).split(":").slice(0, -3).join(":");
     const key = (event: string, [g, h]: [number, number]) => `${prefix}:${snake(event)}:${g}:${h}`;
     const state = (await request("config/read", { includeLayers: false }))?.config?.hooks?.state ?? {};
@@ -205,7 +205,7 @@ export async function verifyCodexHookRegistration(profile: ProductProfile, confi
     const hooks = ownedCodexHooks(profile, await list(), config.command, file);
     if (approve) {
       const edits = hooks.filter(hook => !hook.enabled || hook.trustStatus !== "trusted").flatMap(hook => {
-        if (typeof hook.key !== "string" || typeof hook.currentHash !== "string") throw new SetupError("codex_hook_schema_unknown", "公式hookの承認情報を認識できません");
+        if (typeof hook.key !== "string" || typeof hook.currentHash !== "string") throw new SetupError("codex_hook_schema_unknown", "Cannot recognize the official hook approval information");
         const key = `hooks.state.${JSON.stringify(hook.key)}`;
         return [
           { keyPath: `${key}.trusted_hash`, value: hook.currentHash, mergeStrategy: "replace" },
@@ -248,7 +248,7 @@ export async function configureCodexSteer(profile: ProductProfile, action: Codex
     if (legacy?.enabled) return runtime.disableLegacy();
     return previous?.enabled ? { status: "restart_required", reason_code: "codex_restart_required" } : { status: "disabled" };
   }
-  if (previous?.enabled && fs.realpathSync(previous.codex_home) !== fs.realpathSync(runtime.codex_home)) throw new SetupError("codex_steer_configuration_conflict", "別のCODEX_HOMEでSteerが有効です。先に既存の選択を解除してください");
+  if (previous?.enabled && fs.realpathSync(previous.codex_home) !== fs.realpathSync(runtime.codex_home)) throw new SetupError("codex_steer_configuration_conflict", `Steer is enabled for a different CODEX_HOME (${previous.codex_home}). Disable the existing selection first`);
   const node = setupNodeExecutable(runtime.node);
   fs.accessSync(node, fs.constants.X_OK); fs.accessSync(runtime.hook, fs.constants.R_OK);
   const binary = runtime.findBinary();

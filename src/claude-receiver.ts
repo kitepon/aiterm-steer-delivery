@@ -29,16 +29,16 @@ function directory(parent: ClaudeParent): string { return path.join(parent.hook_
 function readInvocation(profile: ProductProfile, parent: ClaudeParent): Invocation {
   let value: Invocation;
   try { value = invocationSchema.parse(JSON.parse(fs.readFileSync(path.join(directory(parent), "request.json"), "utf8"))); }
-  catch { throw new ClaudeDeliveryError("CLAUDE_PARENT_HOOK_UNAVAILABLE", `親のhook記録がありません。${profile.setup_command}を実行し、Claude Codeのhookを有効にしてください`); }
+  catch { throw new ClaudeDeliveryError("CLAUDE_PARENT_HOOK_UNAVAILABLE", `No parent hook record. Run ${profile.setup_command} and enable the Claude Code hook`); }
   if (value.request_id !== parent.request_id || value.session_id !== parent.session_id) {
-    throw new ClaudeDeliveryError("CLAUDE_PARENT_SESSION_MISMATCH", "要求とhookの会話が一致しません");
+    throw new ClaudeDeliveryError("CLAUDE_PARENT_SESSION_MISMATCH", "The request and the hook conversation do not match");
   }
   return value;
 }
 
 function assertOpen(parent: ClaudeParent): void {
   if (fs.existsSync(path.join(directory(parent), "closed.json"))) {
-    throw new ClaudeDeliveryError("CLAUDE_PARENT_SESSION_CLOSED", "依頼元の会話は終了しました。回答を別の会話へ送っていません");
+    throw new ClaudeDeliveryError("CLAUDE_PARENT_SESSION_CLOSED", "The requesting conversation has ended. The answer was not sent to another conversation");
   }
 }
 
@@ -46,7 +46,7 @@ export function prepareClaudeHookRequest(input: unknown, root: string): void {
   const event = z.object({ session_id: z.uuid(), tool_use_id: requestId, agent_id: z.string().optional() }).parse(input);
   // shellを通す形のhookでは、直接の親はshellになる。shellはこのhookと一緒に終わるので、その先のClaude processを記録する。
   const owner = hookOwnerProcess(readProcessLineage(process.ppid), process.ppid);
-  if (!owner) throw new ClaudeDeliveryError("CLAUDE_PARENT_PROCESS_UNAVAILABLE", "hookを起動した親processを確認できません");
+  if (!owner) throw new ClaudeDeliveryError("CLAUDE_PARENT_PROCESS_UNAVAILABLE", "Cannot confirm the parent process that started the hook");
   const dir = path.join(root, event.tool_use_id);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   writeJson0600(path.join(dir, "request.json"), {
@@ -119,10 +119,10 @@ export async function discardClaudeHookRequest(clientName: string | undefined, m
 export function claudeParentFromRequest(profile: ProductProfile, clientName: string | undefined, metadata: unknown, root: string): ClaudeParent | null {
   if (clientName !== "claude-code") return null;
   const parsed = requestId.safeParse((metadata as Record<string, unknown> | undefined)?.["claudecode/toolUseId"]);
-  if (!parsed.success) throw new ClaudeDeliveryError("CLAUDE_PARENT_ID_UNAVAILABLE", "MCP要求にtoolUseIdがありません。対応するClaude Codeへ更新してください");
+  if (!parsed.success) throw new ClaudeDeliveryError("CLAUDE_PARENT_ID_UNAVAILABLE", "The MCP request has no toolUseId. Update to a matching Claude Code");
   let invocation: Invocation;
   try { invocation = invocationSchema.parse(JSON.parse(fs.readFileSync(path.join(root, parsed.data, "request.json"), "utf8"))); }
-  catch { throw new ClaudeDeliveryError("CLAUDE_PARENT_HOOK_UNAVAILABLE", `親のPreToolUse hookを確認できません。${profile.setup_command}を実行し、hookを有効にしてください`); }
+  catch { throw new ClaudeDeliveryError("CLAUDE_PARENT_HOOK_UNAVAILABLE", `Cannot confirm the parent PreToolUse hook. Run ${profile.setup_command} and enable the hook`); }
   const parent: ClaudeParent = { kind: "claude", request_id: parsed.data, session_id: invocation.session_id, hook_root: root };
   verifyClaudeParent(profile, parent);
   return parent;
@@ -130,7 +130,7 @@ export function claudeParentFromRequest(profile: ProductProfile, clientName: str
 
 export function verifyClaudeParent(profile: ProductProfile, parent: ClaudeParent): void {
   const invocation = readInvocation(profile, parent);
-  if (invocation.agent_id) throw new ClaudeDeliveryError("CLAUDE_PARENT_SUBAGENT_UNSUPPORTED", "agent_id付きのClaude会話（--agent起動またはnative subagent）への自動配送には対応していません");
+  if (invocation.agent_id) throw new ClaudeDeliveryError("CLAUDE_PARENT_SUBAGENT_UNSUPPORTED", "Automatic delivery to a Claude conversation with agent_id (started with --agent, or a native subagent) is not supported");
   assertOpen(parent);
 }
 
@@ -159,7 +159,7 @@ export function closeClaudeParentSession(input: unknown, root: string): void {
 
 function assertParentAlive(invocation: Invocation): void {
   if (!processIsRunning(invocation.parent_pid, invocation.parent_started_identity)) {
-    throw new ClaudeDeliveryError("CLAUDE_PARENT_PROCESS_CLOSED", "依頼元のClaude processは終了しました。回答は保存したままです");
+    throw new ClaudeDeliveryError("CLAUDE_PARENT_PROCESS_CLOSED", "The requesting Claude process has ended. The answer is kept stored");
   }
 }
 
@@ -178,7 +178,7 @@ export async function submitClaudeParentAnswer(
     const file = path.join(dir, "emitted.json");
     if (!fs.existsSync(file)) return false;
     const value = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (value.delivery_id !== deliveryId) throw new ClaudeDeliveryError("CLAUDE_PARENT_DELIVERY_MISMATCH", "hookの配送IDが一致しません", true);
+    if (value.delivery_id !== deliveryId) throw new ClaudeDeliveryError("CLAUDE_PARENT_DELIVERY_MISMATCH", "The hook delivery ID does not match", true);
     return true;
   };
   await waitForFileState(dir, () => {
@@ -187,7 +187,7 @@ export async function submitClaudeParentAnswer(
     const failed = path.join(dir, "failed.json");
     if (fs.existsSync(failed)) {
       const value = JSON.parse(fs.readFileSync(failed, "utf8"));
-      throw new ClaudeDeliveryError("CLAUDE_PARENT_HOOK_FAILED", "親へのhook出力が失敗しました。回答は保存したままです", value.outcome_unknown === true);
+      throw new ClaudeDeliveryError("CLAUDE_PARENT_HOOK_FAILED", "Hook output to the parent failed. The answer is kept stored", value.outcome_unknown === true);
     }
     const rows = runtime.processes?.();
     const alive = (pid: number, identity: string) => rows
@@ -198,11 +198,11 @@ export async function submitClaudeParentAnswer(
     if (fs.existsSync(hookFile)) {
       const hook = z.object({ pid: z.number().int().positive(), started_identity: z.string() }).parse(JSON.parse(fs.readFileSync(hookFile, "utf8")));
       if (!alive(hook.pid, hook.started_identity)) {
-        gone = new ClaudeDeliveryError("CLAUDE_PARENT_HOOK_CLOSED", "親の受信hookが終了しました。自動再送はしていません", fs.existsSync(path.join(dir, "sending.json")));
+        gone = new ClaudeDeliveryError("CLAUDE_PARENT_HOOK_CLOSED", "The parent receiving hook has ended. It was not resent automatically", fs.existsSync(path.join(dir, "sending.json")));
       }
     }
     if (!gone && !alive(invocation.parent_pid, invocation.parent_started_identity)) {
-      gone = new ClaudeDeliveryError("CLAUDE_PARENT_PROCESS_CLOSED", "依頼元のClaude processは終了しました。回答は保存したままです");
+      gone = new ClaudeDeliveryError("CLAUDE_PARENT_PROCESS_CLOSED", "The requesting Claude process has ended. The answer is kept stored");
     }
     if (!gone) return undefined;
     // process表を読む間（Windowsは約1秒）に、hookが本文を出し終えて終わる事がある。「居ない」と読んだ後に、出し終えた記録を見直す。
@@ -232,9 +232,9 @@ export async function runClaudeResultHook(profile: ProductProfile, input: unknow
   }
   const deliveryId = z.uuid().parse(JSON.parse(fs.readFileSync(binding, "utf8")).delivery_id);
   if (profile.delivery_admission && !runtime.resume)
-    throw new DeliveryAdmissionError("DELIVERY_ADMISSION_UNSUPPORTED", "Claude再開信号の作用口が未接続です");
+    throw new DeliveryAdmissionError("DELIVERY_ADMISSION_UNSUPPORTED", "The Claude resume-signal effect port is not connected");
   const identity = (runtime.identity ?? processIdentity)(process.pid);
-  if (!identity) throw new ClaudeDeliveryError("CLAUDE_PARENT_HOOK_UNAVAILABLE", "受信hookのprocessを確認できません");
+  if (!identity) throw new ClaudeDeliveryError("CLAUDE_PARENT_HOOK_UNAVAILABLE", "Cannot confirm the receiving hook process");
   writeJson0600(path.join(dir, "hook.json"), { pid: process.pid, started_identity: identity });
   try {
   const answer = await waitForFileState(dir, () => {
@@ -243,7 +243,7 @@ export async function runClaudeResultHook(profile: ProductProfile, input: unknow
     const file = path.join(dir, "answer.json");
     if (!fs.existsSync(file)) return undefined;
     const value = z.object({ delivery_id: z.uuid(), text: z.string() }).strict().parse(JSON.parse(fs.readFileSync(file, "utf8")));
-    if (value.delivery_id !== deliveryId) throw new ClaudeDeliveryError("CLAUDE_PARENT_DELIVERY_MISMATCH", "保存された回答の配送IDが一致しません");
+    if (value.delivery_id !== deliveryId) throw new ClaudeDeliveryError("CLAUDE_PARENT_DELIVERY_MISMATCH", "The delivery ID of the stored answer does not match");
     return value;
   });
   if (!answer) return 0;

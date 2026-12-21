@@ -83,7 +83,7 @@ export function openChannel(
     // PreToolUse hookが記録した実際の会話と親processに結ぶ。起動時envのsession IDは使わない。
     const request = z.object({ session_id: z.uuid(), parent_pid: z.number().int().positive(), parent_started_identity: z.string() }).loose()
       .parse(JSON.parse(fs.readFileSync(path.join(parent.hook_root, parent.request_id, "request.json"), "utf8")));
-    if (request.session_id !== parent.session_id) throw new ChannelError("CHANNEL_PARENT_SESSION_MISMATCH", "要求とhookの会話が一致しません");
+    if (request.session_id !== parent.session_id) throw new ChannelError("CHANNEL_PARENT_SESSION_MISMATCH", "The request and the hook conversation do not match");
     channel = { schema: "aiterm-steer.channel.v1", channel_id, kind: "claude", created_at,
       claude: { session_id: request.session_id, parent_pid: request.parent_pid, parent_started_identity: request.parent_started_identity } };
   }
@@ -101,8 +101,8 @@ export function readChannel(profile: ProductProfile, channelId: string): Channel
   const file = path.join(channelDir(profile, channelId), "channel.json");
   try { return channelSchema.parse(JSON.parse(fs.readFileSync(file, "utf8"))); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new ChannelError("CHANNEL_UNKNOWN", "channelの記録がありません");
-    throw new ChannelError("CHANNEL_STATE_INVALID", "channelの記録を読めません");
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new ChannelError("CHANNEL_UNKNOWN", "No channel record");
+    throw new ChannelError("CHANNEL_STATE_INVALID", "Cannot read the channel record");
   }
 }
 
@@ -125,7 +125,7 @@ export async function sendToChannel(profile: ProductProfile, channelId: string, 
   runtime?: CodexReceiverRuntime): Promise<{ state: "submitted" | "queued"; queued_submission_id: string | null }> {
   uuid.parse(deliveryId);
   const channel = readChannel(profile, channelId);
-  if (channelClosed(profile, channelId)) throw new ChannelError("CHANNEL_CLOSED", "channelは閉じています。本文は送っていません");
+  if (channelClosed(profile, channelId)) throw new ChannelError("CHANNEL_CLOSED", "The channel is closed. The text was not sent");
   if (channel.kind === "codex") {
     const result = await submitCodexParentAnswer(profile, channel.codex!, deliveryId, text, runtime);
     return { state: "submitted", queued_submission_id: result.queued_submission_id };
@@ -133,10 +133,10 @@ export async function sendToChannel(profile: ProductProfile, channelId: string, 
   const dir = channelDir(profile, channelId);
   // 本文は 受信箱 → claims → emitted の順に移る。同じ向きに見るので、移っている途中の本文も見落とさない。
   if (fs.readdirSync(path.join(dir, "inbox")).some(entry => entry.endsWith(`-${deliveryId}.json`))) {
-    throw new ChannelError("CHANNEL_DELIVERY_DUPLICATE", "同じ配送IDの本文がすでに受信箱にあります");
+    throw new ChannelError("CHANNEL_DELIVERY_DUPLICATE", "The text with the same delivery ID is already in the inbox");
   }
   for (const sub of ["claims", "emitted"]) {
-    if (fs.existsSync(path.join(dir, sub, `${deliveryId}.json`))) throw new ChannelError("CHANNEL_DELIVERY_DUPLICATE", "同じ配送IDの本文はすでに受け取られています");
+    if (fs.existsSync(path.join(dir, sub, `${deliveryId}.json`))) throw new ChannelError("CHANNEL_DELIVERY_DUPLICATE", "The text with the same delivery ID has already been received");
   }
   // 受け口は名前の順に取り出す。同じミリ秒に送った本文も送った順に並ぶよう、processの通し番号を挟む。
   const name = `${Date.now().toString().padStart(15, "0")}-${(sendSequence++).toString().padStart(9, "0")}-${deliveryId}.json`;
@@ -146,7 +146,7 @@ export async function sendToChannel(profile: ProductProfile, channelId: string, 
   fs.writeFileSync(temporary, JSON.stringify(item) + "\n", { flag: "wx", mode: 0o600 });
   try { fs.linkSync(temporary, path.join(dir, "inbox", name)); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new ChannelError("CHANNEL_DELIVERY_DUPLICATE", "同じ配送IDの本文がすでに受信箱にあります");
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new ChannelError("CHANNEL_DELIVERY_DUPLICATE", "The text with the same delivery ID is already in the inbox");
     throw error;
   } finally { fs.rmSync(temporary, { force: true }); }
   if (channel.kind === "antigravity") await wakeIdleAntigravityChannel(profile, channel);
@@ -267,7 +267,7 @@ function openClaudeChannels(profile: ProductProfile, sessionId: string): Channel
 function acquireWaiter(index: string): string | null {
   const file = path.join(index, "waiter.json");
   const identity = processIdentity(process.pid);
-  if (!identity) throw new ChannelError("CHANNEL_WAITER_UNAVAILABLE", "受信hookのprocessを確認できません");
+  if (!identity) throw new ChannelError("CHANNEL_WAITER_UNAVAILABLE", "Cannot confirm the receiving hook process");
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       fs.writeFileSync(file, JSON.stringify({ pid: process.pid, started_identity: identity }) + "\n", { flag: "wx", mode: 0o600 });

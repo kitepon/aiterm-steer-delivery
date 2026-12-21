@@ -42,7 +42,7 @@ export function processIdentity(process: RuntimeProcess): NativeProcessIdentity 
 
 export function parseCpuTime(value: string): number {
   const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)$/.exec(value);
-  if (!match) throw new ProcessTableError("process CPU時間の形式を認識できません");
+  if (!match) throw new ProcessTableError("Cannot recognize the process CPU time format");
   return Number(match[1] ?? 0) * 86400 + Number(match[2] ?? 0) * 3600
     + Number(match[3]) * 60 + Number(match[4]);
 }
@@ -50,7 +50,7 @@ export function parseCpuTime(value: string): number {
 export function parsePosixProcessTable(text: string): RuntimeProcess[] {
   return text.split("\n").filter(line => line.trim()).map(line => {
     const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(\S+)\s+(.+)$/.exec(line);
-    if (!match) throw new ProcessTableError("process一覧の形式を認識できません");
+    if (!match) throw new ProcessTableError("Cannot recognize the process list format");
     const command = match[7].trim();
     return {
       pid: Number(match[1]), parent_pid: Number(match[2]), process_group_id: Number(match[3]),
@@ -99,7 +99,7 @@ function windowsJson(script: string, failure: string, probe: string): unknown {
 
 function assertPids(pids: readonly number[]): number[] {
   const wanted = [...new Set(pids)];
-  if (wanted.some(pid => !Number.isSafeInteger(pid) || pid < 0)) throw new ProcessTableError("process照会のpidが不正です");
+  if (wanted.some(pid => !Number.isSafeInteger(pid) || pid < 0)) throw new ProcessTableError("The pid for the process query is invalid");
   return wanted;
 }
 
@@ -131,11 +131,11 @@ export function readProcessIdentities(pids: readonly number[]): { pid: number; s
     });
     // 該当するprocessが一つも無い時、psは何も出さずstatus 1で終わる。
     if (result.error || (result.status !== 0 && !(result.status === 1 && !result.stdout.trim()))) {
-      throw processReadError("identity", "OSのprocess一覧を取得できません", result);
+      throw processReadError("identity", "Cannot get the OS process list", result);
     }
     return result.stdout.split("\n").filter(line => line.trim()).map(line => {
       const match = /^\s*(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s*$/.exec(line);
-      if (!match) throw new ProcessTableError("process一覧の形式を認識できません");
+      if (!match) throw new ProcessTableError("Cannot recognize the process list format");
       return { pid: Number(match[1]), started_identity: match[2].trim() };
     });
   }
@@ -149,13 +149,13 @@ export function readProcessIdentities(pids: readonly number[]): { pid: number; s
     "  $rows += [ordered]@{ pid=[int]$id; started_identity=$started }",
     "}",
     "ConvertTo-Json -Compress -InputObject $rows",
-  ].join("\n"), "Windowsのprocessの開始時刻を取得できません", "identity");
-  if (!Array.isArray(rows)) throw new ProcessTableError("Windows processの読みが配列ではありません");
+  ].join("\n"), "Cannot get the Windows process start time", "identity");
+  if (!Array.isArray(rows)) throw new ProcessTableError("The Windows process reading is not an array");
   return rows.map(row => {
-    if (!row || !Number.isSafeInteger(row.pid)) throw new ProcessTableError("Windows processの読みのfieldが不正です");
+    if (!row || !Number.isSafeInteger(row.pid)) throw new ProcessTableError("A field of the Windows process reading is invalid");
     if (row.started_identity === null) return { pid: row.pid, started_identity: null };
     if (typeof row.started_identity !== "string" || !Number.isFinite(Date.parse(row.started_identity)))
-      throw new ProcessTableError("Windows processの読みのfieldが不正です");
+      throw new ProcessTableError("A field of the Windows process reading is invalid");
     return { pid: row.pid, started_identity: new Date(row.started_identity).toISOString() };
   });
 }
@@ -171,7 +171,7 @@ export function processIsRunning(pid: number, startedIdentity: string): boolean 
  * 今までどおり全processの一覧を返す。
  */
 export function readProcessLineage(pid: number, depth = 8): RuntimeProcess[] {
-  if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(depth) || depth <= 0) throw new ProcessTableError("process照会のpidが不正です");
+  if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(depth) || depth <= 0) throw new ProcessTableError("The pid for the process query is invalid");
   if (!isWin) return readPosixLineage(pid, depth);
   let rows: unknown;
   try {
@@ -190,13 +190,13 @@ export function readProcessLineage(pid: number, depth = 8): RuntimeProcess[] {
       "  $child=$started; $id=$parent",
       "}",
       "ConvertTo-Json -Compress -InputObject $rows",
-    ].join("\n"), "Windowsのprocessの先祖を取得できません", "lineage");
+    ].join("\n"), "Cannot get the Windows process ancestors", "lineage");
   } catch { return readRuntimeProcesses(); }
   if (!Array.isArray(rows) || rows[0]?.pid !== pid) return readRuntimeProcesses();
   return rows.map(row => {
     if (!row || !Number.isSafeInteger(row.pid) || !Number.isSafeInteger(row.parent_pid) || typeof row.executable !== "string"
       || !Number.isFinite(row.cpu_seconds) || typeof row.started_identity !== "string" || !Number.isFinite(Date.parse(row.started_identity)))
-      throw new ProcessTableError("Windows processの読みのfieldが不正です");
+      throw new ProcessTableError("A field of the Windows process reading is invalid");
     return {
       pid: row.pid, parent_pid: row.parent_pid, process_group_id: null, stopped: null, executable: row.executable,
       started_identity: new Date(row.started_identity).toISOString(), command: row.executable, cpu_seconds: row.cpu_seconds,
@@ -230,7 +230,7 @@ export function readRuntimeProcesses(): RuntimeProcess[] {
     const result = spawnSync("/bin/ps", ["-axww", "-o", "pid=,ppid=,pgid=,stat=,lstart=,time=,command="], {
       encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, timeout: 10000, maxBuffer: 16 * 1024 * 1024,
     });
-    if (result.error || result.status !== 0) throw processReadError("table", "OSのprocess一覧を取得できません", result);
+    if (result.error || result.status !== 0) throw processReadError("table", "Cannot get the OS process list", result);
     return parsePosixProcessTable(result.stdout);
   }
   const script = [
@@ -243,15 +243,15 @@ export function readRuntimeProcesses(): RuntimeProcess[] {
   const result = spawnSync(resolveWindowsPowerShell7(), ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
     encoding: "utf8", timeout: 15000, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
   });
-  if (result.error || result.status !== 0) throw processReadError("table", "Windowsのnative process一覧を取得できません", result);
+  if (result.error || result.status !== 0) throw processReadError("table", "Cannot get the Windows native process list", result);
   let rows: unknown;
-  try { rows = JSON.parse(result.stdout); } catch { throw new ProcessTableError("Windows process一覧のJSONを読めません"); }
-  if (!Array.isArray(rows)) throw new ProcessTableError("Windows process一覧が配列ではありません");
+  try { rows = JSON.parse(result.stdout); } catch { throw new ProcessTableError("Cannot read the Windows process list JSON"); }
+  if (!Array.isArray(rows)) throw new ProcessTableError("The Windows process list is not an array");
   return rows.map(row => {
     if (!row || !Number.isSafeInteger(row.pid) || !Number.isSafeInteger(row.parent_pid)
       || typeof row.command !== "string" || !Number.isFinite(row.cpu_seconds)
       || typeof row.started_identity !== "string" || !Number.isFinite(Date.parse(row.started_identity)))
-      throw new ProcessTableError("Windows process一覧のfieldが不正です");
+      throw new ProcessTableError("A field of the Windows process list is invalid");
     const command = row.command.trim();
     return {
       pid: row.pid, parent_pid: row.parent_pid, process_group_id: null, stopped: null,

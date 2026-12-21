@@ -73,7 +73,7 @@ export function verifyAntigravityParent(
   options: { hooksFile?: string } = {},
 ): void {
   antigravityParentSchema.parse(parent);
-  const unavailable = () => new AntigravityDeliveryError("ANTIGRAVITY_PARENT_HOOK_UNAVAILABLE", `Antigravityのhookが登録されていません。${profile.setup_command}を実行してください`);
+  const unavailable = () => new AntigravityDeliveryError("ANTIGRAVITY_PARENT_HOOK_UNAVAILABLE", `The Antigravity hook is not registered. Run ${profile.setup_command}`);
   let hooksDoc: unknown;
   try { hooksDoc = JSON.parse(fs.readFileSync(options.hooksFile ?? antigravityHooksFile(), "utf8")); }
   catch { throw unavailable(); }
@@ -250,7 +250,7 @@ export async function wakeAntigravityConversation(conversationId: string, option
     const child = spawn(options.command ?? resolveAntigravityCli(), ["--conversation", conv, "-p", WAKE_TEXT], {
       stdio: "ignore", windowsHide: true, detached: true, env: options.env ?? process.env,
     });
-    child.once("error", error => reject(new AntigravityDeliveryError("ANTIGRAVITY_CLI_UNAVAILABLE", `agyを起動できません（${error.message}）`, false)));
+    child.once("error", error => reject(new AntigravityDeliveryError("ANTIGRAVITY_CLI_UNAVAILABLE", `Cannot start agy (${error.message})`, false)));
     child.once("spawn", () => { child.unref(); resolve(); });
   });
 }
@@ -288,7 +288,7 @@ export async function submitAntigravityParentAnswer(
       try { parsed = JSON.parse(fs.readFileSync(failedFile, "utf8")); } catch { parsed = { outcome_unknown: true }; }
       throw new AntigravityDeliveryError(
         typeof parsed.code === "string" ? parsed.code : "ANTIGRAVITY_SEND_FAILED",
-        typeof parsed.message === "string" ? parsed.message : "Antigravityへの配送結果を確認できません",
+        typeof parsed.message === "string" ? parsed.message : "Cannot confirm the delivery result to Antigravity",
         parsed.outcome_unknown !== false,
       );
     }
@@ -298,7 +298,7 @@ export async function submitAntigravityParentAnswer(
       if (conv && !antigravityConversationActive(parent.hook_root, conv)) { woken = true; await wake(conv); }
     }
     if (Date.now() >= deadline) {
-      throw new AntigravityDeliveryError("ANTIGRAVITY_PARENT_DELIVERY_UNCLAIMED", "Antigravityのhookが時間内に回答を取りませんでした。回答は保存したままです");
+      throw new AntigravityDeliveryError("ANTIGRAVITY_PARENT_DELIVERY_UNCLAIMED", "The Antigravity hook did not take the answer in time. The answer is kept stored");
     }
     await delay(options.pollMs ?? 250);
   }

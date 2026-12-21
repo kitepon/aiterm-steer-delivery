@@ -21,7 +21,7 @@ export function codexParentFromRequest(clientName: string | undefined, metadata:
   if (clientName !== "codex-mcp-client") return null;
   const threadId = (metadata as { threadId?: unknown } | undefined)?.threadId;
   if (typeof threadId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(threadId)) {
-    throw new CodexDeliveryError("CODEX_PARENT_ID_UNAVAILABLE", "MCP要求に親のthreadIdがありません。対応するCodexへ更新してください");
+    throw new CodexDeliveryError("CODEX_PARENT_ID_UNAVAILABLE", "The MCP request has no parent threadId. Update to a matching Codex");
   }
   return { thread_id: threadId, codex_home: path.resolve(realCodexHome()) };
 }
@@ -59,7 +59,7 @@ export async function withCodexReceiver<T>(
 ): Promise<T> {
   const config = runtime.executable ? null : readCodexHookConfig(profile);
   const executable = runtime.executable ?? (config?.enabled ? await currentCodexDesktopBinary(profile, config) : null) ?? resolveCodexExecutable();
-  if (!executable) throw new CodexDeliveryError("CODEX_RECEIVER_UNAVAILABLE", "Codexの実行ファイルを確認できません");
+  if (!executable) throw new CodexDeliveryError("CODEX_RECEIVER_UNAVAILABLE", "Cannot confirm the Codex executable");
   const child = spawn(executable, runtime.args ?? ["app-server", "--listen", "stdio://"], {
     stdio: ["pipe", "pipe", "ignore"],
     env: { ...codexSpawnEnv(runtime.env ?? process.env), CODEX_HOME: parent.codex_home },
@@ -77,17 +77,17 @@ export async function withCodexReceiver<T>(
     }
     pending.clear();
   };
-  child.on("error", (error: NodeJS.ErrnoException) => failTransport(`Codexを起動できません（${error.code ?? "unknown"}）`));
-  child.stdin.on("error", (error: NodeJS.ErrnoException) => failTransport(`Codexへの書込みに失敗しました（${error.code ?? "unknown"}）`));
+  child.on("error", (error: NodeJS.ErrnoException) => failTransport(`Cannot start Codex (${error.code ?? "unknown"})`));
+  child.stdin.on("error", (error: NodeJS.ErrnoException) => failTransport(`Writing to Codex failed (${error.code ?? "unknown"})`));
   const exited = new Promise<void>((resolve) => child.once("close", (code, signal) => {
-    if (!stopped) failTransport(`Codexの接続が終了しました（exit=${code}, signal=${signal}）`);
+    if (!stopped) failTransport(`The Codex connection ended (exit=${code}, signal=${signal})`);
     resolve();
   }));
   const reader = createInterface({ input: child.stdout });
   reader.on("line", (line) => {
     let value: any;
     try { value = JSON.parse(line); } catch {
-      failTransport("Codexが不正なJSON応答を返しました");
+      failTransport("Codex returned invalid JSON");
       return;
     }
     const item = pending.get(value?.id);
@@ -95,9 +95,9 @@ export async function withCodexReceiver<T>(
     clearTimeout(item.timer);
     pending.delete(value.id);
     if (value.error) {
-      item.reject(new CodexDeliveryError("CODEX_RECEIVER_REJECTED", typeof value.error.message === "string" ? value.error.message : "公式受信口が要求を拒否しました"));
+      item.reject(new CodexDeliveryError("CODEX_RECEIVER_REJECTED", typeof value.error.message === "string" ? value.error.message : "The official receiver rejected the request"));
     } else if ("result" in value) item.resolve(value.result);
-    else item.reject(new CodexDeliveryError("CODEX_RECEIVER_INVALID_RESPONSE", "公式受信口の応答にresultがありません", item.method === "thread/queue/add"));
+    else item.reject(new CodexDeliveryError("CODEX_RECEIVER_INVALID_RESPONSE", "The official receiver response has no result", item.method === "thread/queue/add"));
   });
   const request = (method: string, params: unknown): Promise<any> => new Promise((resolve, reject) => {
     if (transportError) {
@@ -110,7 +110,7 @@ export async function withCodexReceiver<T>(
     const timer = setTimeout(() => setImmediate(() => {
       if (!pending.has(id)) return;
       pending.delete(id);
-      reject(new CodexDeliveryError("CODEX_RECEIVER_TIMEOUT", `${method}の応答を確認できません`, method === "thread/queue/add"));
+      reject(new CodexDeliveryError("CODEX_RECEIVER_TIMEOUT", `Cannot confirm the response to ${method}`, method === "thread/queue/add"));
     }), runtime.timeout_ms ?? 15_000);
     pending.set(id, { resolve, reject, timer, method });
     child.stdin.write(JSON.stringify({ id, method, params }) + "\n");
@@ -139,11 +139,11 @@ export async function verifyCodexParent(profile: ProductProfile, parent: CodexPa
   return await withCodexReceiver(profile, parent, async (request) => {
     const response = await request("thread/read", { threadId: parent.thread_id, includeTurns: false });
     if (response?.thread?.id !== parent.thread_id) {
-      throw new CodexDeliveryError("CODEX_PARENT_UNAVAILABLE", "同じCodex環境で親threadを確認できません");
+      throw new CodexDeliveryError("CODEX_PARENT_UNAVAILABLE", "Cannot confirm the parent thread in the same Codex environment");
     }
     const subagent = response.thread.source?.subAgent;
     if (subagent && typeof subagent === "object" && "thread_spawn" in subagent) {
-      throw new CodexDeliveryError("CODEX_PARENT_UNSUPPORTED", "Codexのnative sub-agentは外部processからのキュー入力を受け付けません");
+      throw new CodexDeliveryError("CODEX_PARENT_UNSUPPORTED", "Codex native sub-agents do not accept queue input from an external process");
     }
     await request("thread/queue/list", { threadId: parent.thread_id, limit: 1 });
     const config = runtime ? (runtime.hook_directory ? readCodexHookConfig(profile, runtime.hook_directory) : null) : readCodexHookConfig(profile);
@@ -182,7 +182,7 @@ export async function submitCodexParentAnswer(
       });
     });
     if (typeof result?.queuedSubmission?.id !== "string") {
-      throw new CodexDeliveryError("CODEX_RECEIVER_INVALID_RESPONSE", "キューの受付IDを確認できません", true);
+      throw new CodexDeliveryError("CODEX_RECEIVER_INVALID_RESPONSE", "Cannot confirm the queue acceptance ID", true);
     }
     return { queued_submission_id: result.queuedSubmission.id };
   }, runtime); }

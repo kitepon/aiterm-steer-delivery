@@ -1,6 +1,6 @@
 # Steer正式版の機能図
 
-対象source base: `6734ee86a77928640877415fb83981475f7cb142` (正式0.5.1)。修理branch: `fix/process-probe-details-20261103`。図の来歴は受入候補f510bf6だが、channel責務は正式版の単一channel.tsへ対応させた。runtime refactorの統合ではない。現在の実file SHA・関数位置は[source-index](source-index.md)が正本。
+Steerの機能図。現在の実file SHA・関数位置は[source-index](source-index.md)が正本。
 
 ```mermaid
 flowchart LR

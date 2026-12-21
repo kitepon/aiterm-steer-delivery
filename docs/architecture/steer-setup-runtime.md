@@ -1,8 +1,6 @@
-> 候補の機能説明。基準初読の記述に、A1–S1の所有者変更を反映した。全fixture/実OSの網羅確認を意味しない。
-
 # Steerのsetup・実行基盤・provider
 
-基準6734ee86の全25実装fileを全文初読。図は [setup/runtime/provider](steer-setup-runtime.svg) / [PNG](steer-setup-runtime.png)。これは実行した設定変更ではない。3OS設定/公式CLI/実配送試験は行っていない。
+図は [setup/runtime/provider](steer-setup-runtime.svg) / [PNG](steer-setup-runtime.png)。
 
 | 責任 | 実コード | データと作用・失敗先 |
 | --- | --- | --- |

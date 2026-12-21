@@ -48,9 +48,9 @@ export function verifyCursorParent(profile: ProductProfile, parent: CursorParent
   cursorParentSchema.parse(parent);
   let document: unknown;
   try { document = JSON.parse(fs.readFileSync(hooksFile, "utf8")); }
-  catch { throw new CursorDeliveryError("CURSOR_PARENT_HOOK_UNAVAILABLE", `Cursorのhookが登録されていません。${profile.setup_command}を実行してください`); }
+  catch { throw new CursorDeliveryError("CURSOR_PARENT_HOOK_UNAVAILABLE", `The Cursor hook is not registered. Run ${profile.setup_command}`); }
   if (!cursorParentHooksRegistered(profile, document)) {
-    throw new CursorDeliveryError("CURSOR_PARENT_HOOK_UNAVAILABLE", `Cursorのhookが登録されていません。${profile.setup_command}を実行してください`);
+    throw new CursorDeliveryError("CURSOR_PARENT_HOOK_UNAVAILABLE", `The Cursor hook is not registered. Run ${profile.setup_command}`);
   }
 }
 
@@ -90,7 +90,7 @@ export async function submitCursorParentAnswer(
     await waitForFileState(dir, () => fs.existsSync(path.join(dir, "claim.json")) ? true : undefined, timeoutMs);
   } catch (error) {
     if (error instanceof Error && error.message === "WAIT_FOR_FILE_TIMEOUT") {
-      throw new CursorDeliveryError("CURSOR_PARENT_DELIVERY_UNCLAIMED", "Cursor親が時間内に回答を受け取りませんでした。回答は保存したままです");
+      throw new CursorDeliveryError("CURSOR_PARENT_DELIVERY_UNCLAIMED", "The Cursor parent did not take the answer in time. The answer is kept stored");
     }
     throw error;
   }
@@ -217,7 +217,7 @@ export async function handleCursorHook(profile: ProductProfile, raw: string, hoo
   if (name === "postToolUse" || name === "postToolUseFailure") {
     // This legacy return-value API has no actual stdout effect boundary.
     // Required admission must not release a lease before a caller emits it.
-    if (profile.delivery_admission && !nativeEmit) throw new DeliveryAdmissionError("DELIVERY_ADMISSION_UNSUPPORTED", "Cursor hookの出力受付が未接続です");
+    if (profile.delivery_admission && !nativeEmit) throw new DeliveryAdmissionError("DELIVERY_ADMISSION_UNSUPPORTED", "The Cursor hook output port is not connected");
     const texts = inject(hookRoot, conv);
     if (texts.length > 0) {
       const result = { additional_context: texts.map(item => item.text).join("\n\n") };
@@ -253,7 +253,7 @@ export interface CursorReceiveReader {
 export async function receiveCursorAnswer(hookRoot: string, deliveryId: string, timeoutMs = 86_400_000, reader?: CursorReceiveReader): Promise<CursorReceiveResult> {
   const id = deliveryIdSchema.parse(deliveryId);
   const dir = path.join(hookRoot, "deliveries", id);
-  if (!fs.existsSync(dir)) throw new CursorDeliveryError("CURSOR_PARENT_DELIVERY_UNKNOWN", "Cursor配送の記録がありません");
+  if (!fs.existsSync(dir)) throw new CursorDeliveryError("CURSOR_PARENT_DELIVERY_UNKNOWN", "No Cursor delivery record");
   const answerFile = path.join(dir, "answer.json");
   const waiting = new AbortController();
   let gone = false;
@@ -266,14 +266,14 @@ export async function receiveCursorAnswer(hookRoot: string, deliveryId: string, 
     throw error;
   }
   const answer = z.object({ delivery_id: z.string(), text: z.string() }).parse(JSON.parse(fs.readFileSync(answerFile, "utf8")));
-  if (answer.delivery_id !== id) throw new CursorDeliveryError("CURSOR_PARENT_DELIVERY_MISMATCH", "保存された回答の配送IDが一致しません");
+  if (answer.delivery_id !== id) throw new CursorDeliveryError("CURSOR_PARENT_DELIVERY_MISMATCH", "The delivery ID of the stored answer does not match");
   // 引き取ると送り主は配送済みにする。読み手が居ない時は引き取らず、回答を置き場に残す。
   if (reader && (gone || !(await reader.probe()))) return { outcome: "reader_gone" };
   if (!claim(dir, "receiver")) {
     const failed = path.join(dir, "failed.json");
     if (fs.existsSync(failed)) {
       const value = JSON.parse(fs.readFileSync(failed, "utf8"));
-      throw new CursorDeliveryError("CURSOR_PARENT_DELIVERY_UNCONFIRMED", "前の受信結果を確認できません。自動再送はしていません", value.outcome_unknown === true);
+      throw new CursorDeliveryError("CURSOR_PARENT_DELIVERY_UNCONFIRMED", "Cannot confirm the previous receive result. It was not resent automatically", value.outcome_unknown === true);
     }
     return { outcome: "delivered_by_hook" };
   }

@@ -6,7 +6,7 @@ import { runCodexHookMain } from "./hook-main.js";
 
 const directory = process.argv[2];
 if (!directory) {
-  process.stderr.write("CODEX_PARENT_HOOK_FAILED: hook directoryがありません\n");
+  process.stderr.write("CODEX_PARENT_HOOK_FAILED: hook directory is missing\n");
   process.exitCode = 1;
 } else {
   await runCodexHookMain(loadProfile(path.join(directory, "profile.json")), directory);

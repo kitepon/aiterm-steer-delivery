@@ -127,7 +127,7 @@ test('Aitermの命令が無い・古い・返りを読めない時は、別の�
     return true;
   };
   // 見つからない時は起こしていないので、送っていないと言い切れる。
-  await assert.rejects(submitCodexParentAnswerViaAiterm(parent, DELIVERY, 'text', { env }), expect(false, /aiterm-parent-delivery.*見つかりません.*本文は送っていません/));
+  await assert.rejects(submitCodexParentAnswerViaAiterm(parent, DELIVERY, 'text', { env }), expect(false, /aiterm-parent-delivery.*not found.*not sent/));
   await assert.rejects(verifyCodexParentViaAiterm(parent, { env, cli: join(dir, 'missing.js') }), expect(false));
   for (const mode of ['garbage', 'silent', 'schema']) {
     const options = { cli: fakeCli(dir, mode, `${mode}.js`), env };
@@ -137,10 +137,10 @@ test('Aitermの命令が無い・古い・返りを読めない時は、別の�
     await assert.rejects(codexDeliveryStateViaAiterm(parent, DELIVERY, options), expect(false), mode);
   }
   const hang = { cli: fakeCli(dir, 'hang', 'hang.js'), env, timeout_ms: 300 };
-  await assert.rejects(submitCodexParentAnswerViaAiterm(parent, DELIVERY, 'text', hang), expect(true, /時間内に返りがありません/));
+  await assert.rejects(submitCodexParentAnswerViaAiterm(parent, DELIVERY, 'text', hang), expect(true, /No reply within the time limit/));
   await assert.rejects(verifyCodexParentViaAiterm(parent, hang), expect(false));
   // nodeを起こせない時は、何も渡していない。
-  await assert.rejects(submitCodexParentAnswerViaAiterm(parent, DELIVERY, 'text', { cli: fakeCli(dir, 'ok', 'ok.js'), node: join(dir, 'no-node'), env }), expect(false, /起動できません/));
+  await assert.rejects(submitCodexParentAnswerViaAiterm(parent, DELIVERY, 'text', { cli: fakeCli(dir, 'ok', 'ok.js'), node: join(dir, 'no-node'), env }), expect(false, /Cannot start/));
 });
 
 test('寝ている会話を起こした結果は、Aitermが返した時だけ付く', async t => {

@@ -21,15 +21,15 @@ export async function withDeliveryEffect<T>(profile: ProductProfile, input: Deli
   const admission = profile.delivery_admission;
   if (!admission) return action();
   if (admission.required !== true || !admission.run)
-    throw new DeliveryAdmissionError("DELIVERY_ADMISSION_UNAVAILABLE", "入力の実行受付を確認できません");
+    throw new DeliveryAdmissionError("DELIVERY_ADMISSION_UNAVAILABLE", "Cannot confirm that the input was accepted for execution");
   const effect = { ...input, delivery_ids: z.array(z.uuid()).min(1).parse(input.delivery_ids), endpoint: structuredClone(input.endpoint),
     ...(input.native_context === undefined ? {} : { native_context: structuredClone(input.native_context) }) };
   if (new Set(effect.delivery_ids).size !== effect.delivery_ids.length)
-    throw new DeliveryAdmissionError("DELIVERY_ADMISSION_INVALID", "配送参照が重複しています");
+    throw new DeliveryAdmissionError("DELIVERY_ADMISSION_INVALID", "The delivery reference is duplicated");
   let used = false, active = true, settled = false, failure: unknown, pending: Promise<T> | undefined;
   const guarded = (): Promise<T> => {
     if (!active || used) {
-      const error = new DeliveryAdmissionError("DELIVERY_ADMISSION_CONFLICT", "入力callbackを再利用できません", used);
+      const error = new DeliveryAdmissionError("DELIVERY_ADMISSION_CONFLICT", "The input callback cannot be reused", used);
       failure = error; return Promise.reject(error);
     }
     used = true;
@@ -45,13 +45,13 @@ export async function withDeliveryEffect<T>(profile: ProductProfile, input: Deli
   try {
     await admission.run(effect, guarded);
     if (failure) throw failure;
-    if (!used) throw new DeliveryAdmissionError("DELIVERY_ADMISSION_REFUSED", "入力は発行されていません");
-    if (!settled) throw new DeliveryAdmissionError("DELIVERY_NATIVE_UNCONFIRMED", "実作用の応答より前に受付が終了しました", true);
+    if (!used) throw new DeliveryAdmissionError("DELIVERY_ADMISSION_REFUSED", "The input was not issued");
+    if (!settled) throw new DeliveryAdmissionError("DELIVERY_NATIVE_UNCONFIRMED", "The acceptance ended before the effect responded", true);
     return await pending!; // preserve the actual native receipt, not a substitute
   } catch (error) {
     if (error instanceof SteerDeliveryError) throw error;
     const possible = used || (error as { effect?: unknown } | null)?.effect === "possible";
     throw new DeliveryAdmissionError(possible ? "DELIVERY_NATIVE_UNCONFIRMED" : "DELIVERY_ADMISSION_REFUSED",
-      possible ? "入力結果を確認できません" : "入力の実行受付が拒否されました", possible);
+      possible ? "Cannot confirm the input result" : "The input was rejected for execution", possible);
   } finally { active = false; }
 }

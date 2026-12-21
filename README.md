@@ -14,7 +14,7 @@ Your MCP server can deliver text to the **parent AI session that called its tool
 - if the parent is busy, the text is steered into its running turn;
 - if the parent is idle, it arrives in the same conversation as a normal new turn.
 
-Works with Codex, Claude Code, and Cursor. Other clients (Grok and so on) receive through a background process. Linux, macOS, and Windows.
+Works with Codex, Claude Code, Cursor, and Antigravity. Other clients (Grok and so on) receive through a background process. Linux, macOS, and Windows.
 
 ## Why
 
@@ -42,6 +42,7 @@ This package is the delivery [Aiterm](https://github.com/kitepon/aiterm-mcp) use
 | --- | --- | --- |
 | Codex | `_meta.threadId` of the MCP request | Official App Server queue (`thread/queue/add`). With Steer enabled, your sync `PostToolUse`/`Stop` hooks pull it into the running turn; otherwise the official queue delivers it at the next turn boundary. A conversation the Codex app has put to sleep is woken by asking the app to open it (see [Sleeping Codex conversations](#sleeping-codex-conversations)). |
 | Claude Code | Your `PreToolUse` hook record + `_meta["claudecode/toolUseId"]` | An `asyncRewake` hook writes the text to stderr and exits 2, waking the session (or steering into the running turn). |
+| Antigravity (CLI and desktop) | Your `PostToolUse` hook correlates the MCP call (eager or lazy `call_mcp_tool`, matched by a call digest) with the `conversationId` | The `PreInvocation` and `Stop` hooks inject the stored answer into the conversation (`injectSteps` / `decision: "continue"`). A sleeping conversation is woken with `agy --conversation <id> -p`. |
 | Cursor (Desktop and CLI) | Your hook binds the id in your tool result to the real `conversation_id` | `additional_context` on the next tool return while busy; a background receiver process while idle. |
 | Others (Grok, …) | — | A background receiver process (`wait_process`). |
 
@@ -106,7 +107,7 @@ import { PROFILE } from "./profile.mjs";
 await runClaudeHookMain(PROFILE);
 ```
 
-Use `runCodexHookMain`, `runClaudeHookMain`, and `runCursorHookMain` for the three hook files. Background receivers use `runCursorReceiveMain` (one answer) or `runChannelReceiveMain` (channels).
+Use `runCodexHookMain`, `runClaudeHookMain`, `runCursorHookMain`, and `runAntigravityHookMain` (Antigravity, when `hooks.antigravity` is set) for the hook files. Background receivers use `runCursorReceiveMain` (one answer) or `runChannelReceiveMain` (channels).
 
 The Cursor parent starts the one-answer receiver detached, so it outlives the parent. Before it claims an answer, the receiver checks that the parent is still reading its output. If the parent is gone, it leaves the answer unclaimed and exits with code 5; the sender sees the delivery as not yet received instead of delivered.
 
@@ -116,9 +117,10 @@ In your setup command:
 
 - `mergeClaudeParentHooks(PROFILE, settingsFile, { command: nodePath, script: hookPath })` for Claude Code,
 - `mergeCursorParentHooks(PROFILE, hooksFile, { command: nodePath, script: hookPath })` for Cursor,
-- `configureCodexSteer(PROFILE, "enable", { hook: hookPath })` for Codex.
+- `configureCodexSteer(PROFILE, "enable", { hook: hookPath })` for Codex,
+- `mergeAntigravityParentHooks(PROFILE, hooksFile, { command: nodePath, script: hookPath })` for Antigravity. It manages one `<product id>-steer` group in `~/.gemini/config/hooks.json` (`antigravityHooksFile()` gives the path). Set `hooks.antigravity` in your profile and run `runAntigravityHookMain(PROFILE)` from the hook entry file.
 
-They keep other products' and the user's hooks and their order, and back up the file before writing. `removeClaudeParentHooks`, `removeCursorParentHooks`, and `configureCodexSteer(PROFILE, "disable", …)` undo them. `configureCodexSteer` returns `restart_required` when Codex processes that started before the hooks were installed are still running. PowerShell paths use the actual filesystem spelling, so PATH casing alone does not rewrite Codex hooks or require a restart.
+They keep other products' and the user's hooks and their order, and back up the file before writing. `removeClaudeParentHooks`, `removeCursorParentHooks`, `removeAntigravityParentHooks`, and `configureCodexSteer(PROFILE, "disable", …)` undo them. `configureCodexSteer` returns `restart_required` when Codex processes that started before the hooks were installed are still running. PowerShell paths use the actual filesystem spelling, so PATH casing alone does not rewrite Codex hooks or require a restart.
 
 The Claude Code hooks are written as one shell line, without `args`:
 
@@ -144,6 +146,8 @@ const { queued_submission_id } = await steer.submitCodexParentAnswer(PROFILE, pa
 ```
 
 When a Codex submission fails and the text is known not to be in the official queue (`outcome_unknown` is false: the receiver rejected it, or the call stopped before asking the queue), you can submit again with the same delivery id. Codex rejects an archived thread with `CODEX_RECEIVER_REJECTED`, so after `codex unarchive` the same delivery id goes through. After an accepted submission, or a failure whose outcome is unknown (`outcome_unknown` is true), a product with hooks enabled gets `CODEX_DELIVERY_DUPLICATE` for the same delivery id while the ownership record (`pending/<delivery id>.json`) exists, and nothing is sent. Use one delivery id per text; never reuse an id for a different text.
+
+Antigravity follows the same shape: `antigravityParentFromRequest` identifies the caller, `prepareAntigravityDelivery` binds the delivery id to the MCP call by its call digest (both eager and lazy `call_mcp_tool` calls are normalized), and `submitAntigravityParentAnswer` stores the answer. The hooks then inject it at the next `PreInvocation` or `Stop`; a sleeping conversation is woken with `agy --conversation <id> -p`. Channels work too: `openChannel` / `sendToChannel` accept a parent with `kind: "antigravity"`.
 
 Claude Code and Cursor follow the same shape with `claudeParentFromRequest` / `bindClaudeParentDelivery` / `submitClaudeParentAnswer` and `cursorParentFromRequest` / `prepareCursorDelivery` / `submitCursorParentAnswer`. Each `…ParentFromRequest` returns `null` when the caller is a different client, so you can try them in turn. For Cursor, put the delivery id in your tool result, as `parent_delivery: { delivery_id }` in `structuredContent` and as a `delivery_id=<uuid>` line in the text, so the hook can bind it to the conversation.
 
@@ -237,6 +241,8 @@ Known limit: Claude Code sessions that carry an `agent_id` (started with `--agen
 
 ## Non-Node products
 
+Run `aiterm-steer-delivery --help` for the usage. Unknown or misspelled options, malformed UUIDs and `--meta` JSON, and unreadable profile or text files fail with `CLI_USAGE` (exit 1) instead of being ignored. The profile file accepts the same fields as `ProductProfile`, including `hooks.antigravity`, `channels` and `delivery_admission`.
+
 `aiterm-steer-delivery --profile <profile.json> codex <parent|verify|submit|state|wake|setup>` prints one JSON line. `state_root` and `config_root` are absolute paths in the JSON profile. `codex setup enable` registers the package's own Codex hook entry for your profile.
 
 ```sh
@@ -267,4 +273,4 @@ CI runs the tests on Ubuntu, macOS, and Windows. Pushing a `v<version>` tag publ
 
 ## Architecture
 
-[Product boundaries and source index](https://github.com/kitepon/aiterm-steer-delivery/blob/fix/process-probe-details-20261103/docs/architecture/README.md).
+[Product boundaries and source index](docs/architecture/README.md).
