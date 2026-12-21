@@ -127,14 +127,15 @@ test('SEC-268: a bundle whose app is signed but whose bundled CLI is not is reje
 // ---- SEC-268: who can write the install location ----
 const SELF = 501;
 // Modes seen on macOS: / 0755 0:0, /Applications 0775 0:80, ChatGPT.app 0755 501:80, /Users/Shared 1777 0:0.
-const modes = (root, overrides = {}) => ({
+const modes = (root, overrides = {}, self = SELF) => ({
   realpath: file => file,
-  uid: SELF,
+  uid: self,
   stat: raw => {
     const file = raw.replace(/\\/g, '/'), base = root.replace(/\\/g, '/'); // separator agnostic (Windows CI)
     if (!file.startsWith(base)) return { uid: 0, gid: 0, mode: 0o40755 };
     for (const [prefix, stat] of Object.entries(overrides)) if (file.startsWith(base + '/' + prefix)) return stat;
     if (file === base + '/Applications') return { uid: 0, gid: 80, mode: 0o40775 };
+    if (file === base || file === base + '/Users') return { uid: 0, gid: 0, mode: 0o40755 };
     return { uid: SELF, gid: 80, mode: 0o40755 };
   },
 });
@@ -204,4 +205,35 @@ test('SEC-268: a verified saved binary, a non-app path and other platforms keep 
   assert.equal(await currentCodexDesktopBinary(profile, savedConfig(app), { directory: dir, platform: 'darwin', exists: () => true, verifySaved: () => true, find }), app);
   assert.equal(await currentCodexDesktopBinary(profile, savedConfig('/opt/codex/bin/codex'), { directory: dir, platform: 'darwin', exists: () => true, verifySaved: () => false, find }), '/opt/codex/bin/codex');
   assert.equal(await currentCodexDesktopBinary(profile, savedConfig(app), { directory: dir, platform: 'linux', exists: () => true, verifySaved: () => false, find }), app);
+});
+
+// ---- SEC-268: an app installed by another administrator ----
+const STANDARD = 502; // the account running Steer; the app belongs to the administrator SELF (501)
+const asStandard = (root, overrides = {}) => modes(root, overrides, STANDARD);
+
+test('SEC-268: an app an administrator installed into /Applications is trusted from a standard account', t => {
+  const { root, official, list } = placed(t);
+  const trusted = file => trustedInstallLocation(file, asStandard(root));
+  assert.equal(trusted(join(official, 'Contents', 'Resources', 'codex')), true);
+  const binary = findDesktopBinary(fakeRun(list, [official], []), () => 'codex-cli 0.200.0', file => trusted(file) || !file.startsWith(join(root, 'Users')));
+  assert.equal(binary, join(official, 'Contents', 'Resources', 'codex'));
+});
+
+test('SEC-268: the saved administrator-installed app binary is used from a standard account', async t => {
+  const dir = fresh(t), { root, official } = placed(t), saved = join(official, 'Contents', 'Resources', 'codex');
+  const got = await currentCodexDesktopBinary({ codex_steer_command: 'steer codex' }, { enabled: true, binary: saved }, { directory: dir, platform: 'darwin', exists: () => true,
+    verifySaved: file => trustedInstallLocation(file, asStandard(root)), find: () => { throw new Error('must not rediscover'); } });
+  assert.equal(got, saved);
+});
+
+test('SEC-268: the administrator allowance does not reach non-admin folders, writable bundles or a self-owned parent', t => {
+  const { root, shared } = placed(t), app = join(root, 'Applications', 'ChatGPT.app'), binary = join(app, 'Contents', 'Resources', 'codex');
+  const check = (overrides, file = binary) => trustedInstallLocation(file, asStandard(root, overrides));
+  assert.equal(check({}, join(shared, 'Contents', 'Resources', 'codex')), false, 'folder under /Users/Shared (1777)');
+  assert.equal(check({ 'Users/Shared': { uid: 0, gid: 0, mode: 0o41777 } }, join(shared, 'Contents', 'Resources', 'codex')), false);
+  assert.equal(check({ 'Applications/ChatGPT.app/Contents': { uid: 501, gid: 80, mode: 0o40757 } }), false, 'world-writable inside the bundle');
+  assert.equal(check({ 'Applications/ChatGPT.app/Contents': { uid: 501, gid: 20, mode: 0o40775 } }), false, 'group-writable (not admin) inside the bundle');
+  assert.equal(check({ 'Applications': { uid: 501, gid: 80, mode: 0o40755 } }), false, '/Applications owned by a user, not root');
+  assert.equal(check({}), true, 'sanity: root-only parents, app owned by the installing admin');
+  assert.equal(check({ 'Applications/ChatGPT.app/Contents': { uid: 503, gid: 80, mode: 0o40755 } }), false, 'a third user inside the bundle');
 });
