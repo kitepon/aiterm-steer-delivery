@@ -4,7 +4,7 @@
 
 ## 0.6.1
 
-Usability fixes from the 0.6.0 pre-release review. No change to exported function signatures or to any programmatic error `code`.
+Pre-release usability, admission, and integrity fixes for 0.6.1. No change to exported function signatures; existing programmatic error `code` identifiers are preserved (with `codex_binary_unavailable` when neither Codex binary is installed, and coded `CURSOR_HOOK_INPUT_INVALID` / `ANTIGRAVITY_HOOK_INPUT_INVALID` hook input errors).
 
 - **Docs.** README, README.ja and package metadata now cover the fourth native parent integration, Antigravity (`hooks.antigravity`, `mergeAntigravityParentHooks` / `removeAntigravityParentHooks`, `runAntigravityHookMain`, `antigravityParentFromRequest`, `prepareAntigravityDelivery`, `submitAntigravityParentAnswer`, channels with `kind: "antigravity"`). README.ja now matches README: `codex wake`, sleeping Codex conversations, `SessionStart` waiter re-arming, Architecture. `README.ja.md` is now published in the package. The dead architecture link was replaced with a relative path, and stale 0.5.1 and draft notes were removed from `docs/architecture`.
 - **CLI.** `--help` / `-h` print usage and exit 0. A call with no arguments prints usage and fails with `CLI_USAGE`. Unknown or misspelled options, bad UUIDs, invalid `--meta` JSON, bad `--delay-ms`, bad `setup` actions and unreadable profile or text files now fail with a clean `CLI_USAGE` message instead of a raw `ZodError`, `ENOENT` or `SyntaxError`. The profile file accepts `hooks.antigravity`, `channels` and `delivery_admission`.
