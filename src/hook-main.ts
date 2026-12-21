@@ -8,7 +8,7 @@ import { prepareClaudeHookRequest, runClaudeResultHook, closeClaudeParentSession
 import { handleCursorHook, parseCursorHookInput } from "./cursor-receiver.js";
 import { handleAntigravityHook } from "./antigravity-receiver.js";
 import { withoutBom } from "./files.js";
-import { runCursorReceive } from "./cursor-receive.js";
+import { runCursorReceive, stdoutOutput } from "./cursor-receive.js";
 import { bindAntigravityChannel, channelReceiveProcess, closeClaudeSessionChannels, handleCursorChannelHook, receiveFromChannel, runClaudeChannelWaiter, takeAntigravityChannelTexts } from "./channel.js";
 import { DeliveryAdmissionError } from "./delivery-effect.js";
 
@@ -188,23 +188,27 @@ export async function runCursorReceiveMain(profile: ProductProfile, argv: string
  * 受取と期限切れの結果には、同じ受信を張り直すための next_wait_process を付ける。
  */
 export async function runChannelReceiveMain(profile: ProductProfile, argv: string[] = process.argv.slice(2), script: string | undefined = process.argv[1]): Promise<void> {
-  const emit = (value: unknown) => new Promise<void>((resolve, reject) => {
-    process.stdout.write(JSON.stringify(value) + "\n", error => error ? reject(error) : resolve());
-  });
+  // The output also tells whether the parent that started this receiver is still reading (like the Cursor receiver).
+  const output = stdoutOutput();
+  const emit = (value: unknown) => output.emitStrict(value);
   try {
     if (argv.length !== 2 || argv[0] !== "--channel" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(argv[1])) {
-      await emit({ ok: false, code: "CHANNEL_RECEIVE_USAGE", message: "usage: <receive> --channel <uuid>" });
+      await output.emit({ ok: false, code: "CHANNEL_RECEIVE_USAGE", message: "usage: <receive> --channel <uuid>" });
       process.exitCode = 1;
       return;
     }
     const next = script ? channelReceiveProcess(script, argv[1]) : null;
     const result = await receiveFromChannel(profile, argv[1], {
+      reader: output,
       emit: value => emit(value.outcome === "closed" ? value : { ...value, next_wait_process: next }),
     });
-    process.exitCode = result.outcome === "delivered" ? 0 : result.outcome === "timeout" ? 3 : 4;
+    // No reader: nothing was printed and no text was taken; it stays queued for the next receiver.
+    process.exitCode = result.outcome === "delivered" ? 0 : result.outcome === "timeout" ? 3 : result.outcome === "reader_gone" ? 5 : 4;
   } catch (error) {
-    await emit({ ok: false, code: "CHANNEL_RECEIVE_FAILED", message: error instanceof Error ? error.message : "channel receive failed" });
+    await output.emit({ ok: false, code: "CHANNEL_RECEIVE_FAILED", message: error instanceof Error ? error.message : "channel receive failed" });
     process.exitCode = 1;
+  } finally {
+    output.close();
   }
 }
 

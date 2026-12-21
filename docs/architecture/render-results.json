@@ -3,15 +3,15 @@
   "results": [
     {
       "file": "channel.dot",
-      "width": 1650,
+      "width": 1709,
       "height": 1259,
       "svg": true,
       "png": true
     },
     {
       "file": "steer-receivers.dot",
-      "width": 2769,
-      "height": 918,
+      "width": 2898,
+      "height": 935,
       "svg": true,
       "png": true
     },

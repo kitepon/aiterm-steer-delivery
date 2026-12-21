@@ -1,5 +1,5 @@
 // OSのprocess表。PIDの再利用を見分けるため、開始時刻（started_identity）と組にして扱う。
-import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
 import { resolveWindowsPowerShell7 } from "./windows.js";
 
@@ -88,13 +88,37 @@ export function processExists(pid: number): boolean {
   catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
-function windowsJson(script: string, failure: string, probe: string): unknown {
+function windowsCommand(script: string): { file: string; args: string[] } {
   const source = ["$ErrorActionPreference='Stop'", "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)", script].join("\n");
-  const result = spawnSync(resolveWindowsPowerShell7(), ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(source, "utf16le").toString("base64")], {
-    encoding: "utf8", timeout: 15000, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
-  });
+  return { file: resolveWindowsPowerShell7(), args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(source, "utf16le").toString("base64")] };
+}
+const WINDOWS_LIMITS = { timeout: 15000, maxBuffer: 16 * 1024 * 1024 };
+
+function windowsJson(script: string, failure: string, probe: string): unknown {
+  const { file, args } = windowsCommand(script);
+  const result = spawnSync(file, args, { encoding: "utf8", ...WINDOWS_LIMITS, windowsHide: true });
   if (result.error || result.status !== 0) throw processReadError(probe, failure, result);
   try { return JSON.parse(result.stdout); } catch { throw new ProcessTableError(failure); }
+}
+
+/** spawnSyncと同じ形の結果を返す非同期のspawn。timeoutはETIMEDOUT、出力の超過はENOBUFSで、どちらも子を止める。 */
+function spawnAsync(file: string, args: string[], options: { env?: NodeJS.ProcessEnv; timeout: number; maxBuffer: number }): Promise<SpawnSyncReturns<string>> {
+  return new Promise(resolve => {
+    let stdout = "", stderr = "", settled = false, error: NodeJS.ErrnoException | undefined;
+    const child = spawn(file, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: options.env });
+    const finish = (status: number | null, signal: NodeJS.Signals | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ pid: child.pid ?? 0, output: [null, stdout, stderr], stdout, stderr, status, signal, ...(error ? { error } : {}) });
+    };
+    const stop = (code: string) => { error ??= Object.assign(new Error(code), { code }); child.kill(); };
+    const timer = setTimeout(() => stop("ETIMEDOUT"), options.timeout);
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; if (Buffer.byteLength(stdout) > options.maxBuffer) stop("ENOBUFS"); });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; if (Buffer.byteLength(stderr) > options.maxBuffer) stop("ENOBUFS"); });
+    child.once("error", spawnError => { error ??= spawnError; finish(null, null); });
+    child.once("close", (status, signal) => finish(status, signal));
+  });
 }
 
 function assertPids(pids: readonly number[]): number[] {
@@ -116,30 +140,26 @@ const WINDOWS_STARTED = [
   "}",
 ].join("\n");
 
-/**
- * 指定したpidだけの開始時刻。readRuntimeProcessesと同じ値を返し、process表に無いpidは返さない。全processの一覧を取らない。
- * 開始時刻を読めないprocess（別の権限のserviceなど）は、pidがprocess表にある印として `started_identity: null` で返す。
- */
-export function readProcessIdentities(pids: readonly number[]): { pid: number; started_identity: string | null }[] {
-  // 居ないpidは、OSへ直接聞いて先に除く。全部居なければ、processを起こさない。
-  // macOSのpsは、範囲の外のpidが1つ混ざると、居るprocessの分も出さずに誤りで終わる。
-  const wanted = assertPids(pids).filter(processExists);
-  if (wanted.length === 0) return [];
+type IdentityRow = { pid: number; started_identity: string | null };
+
+/** 開始時刻の読み取りの起動情報と、結果の解釈。同期版と非同期版が共有し、失敗の詳細（processReadError）が一致する。 */
+function identityProbe(wanted: number[]): { file: string; args: string[]; env?: NodeJS.ProcessEnv; timeout: number; maxBuffer: number;
+  parse(result: SpawnSyncReturns<string>): IdentityRow[] } {
   if (!isWin) {
-    const result = spawnSync("/bin/ps", ["-o", "pid=,lstart=", "-p", wanted.join(",")], {
-      encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, timeout: 10000,
-    });
-    // 該当するprocessが一つも無い時、psは何も出さずstatus 1で終わる。
-    if (result.error || (result.status !== 0 && !(result.status === 1 && !result.stdout.trim()))) {
-      throw processReadError("identity", "Cannot get the OS process list", result);
-    }
-    return result.stdout.split("\n").filter(line => line.trim()).map(line => {
-      const match = /^\s*(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s*$/.exec(line);
-      if (!match) throw new ProcessTableError("Cannot recognize the process list format");
-      return { pid: Number(match[1]), started_identity: match[2].trim() };
-    });
+    return { file: "/bin/ps", args: ["-o", "pid=,lstart=", "-p", wanted.join(",")], env: { ...process.env, LC_ALL: "C" }, timeout: 10000, maxBuffer: 1024 * 1024,
+      parse(result) {
+        // 該当するprocessが一つも無い時、psは何も出さずstatus 1で終わる。
+        if (result.error || (result.status !== 0 && !(result.status === 1 && !result.stdout.trim()))) {
+          throw processReadError("identity", "Cannot get the OS process list", result);
+        }
+        return result.stdout.split("\n").filter(line => line.trim()).map(line => {
+          const match = /^\s*(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s*$/.exec(line);
+          if (!match) throw new ProcessTableError("Cannot recognize the process list format");
+          return { pid: Number(match[1]), started_identity: match[2].trim() };
+        });
+      } };
   }
-  const rows = windowsJson([
+  const { file, args } = windowsCommand([
     WINDOWS_STARTED,
     "$rows=@()",
     `foreach ($id in @(${wanted.join(",")})) {`,
@@ -149,15 +169,42 @@ export function readProcessIdentities(pids: readonly number[]): { pid: number; s
     "  $rows += [ordered]@{ pid=[int]$id; started_identity=$started }",
     "}",
     "ConvertTo-Json -Compress -InputObject $rows",
-  ].join("\n"), "Cannot get the Windows process start time", "identity");
-  if (!Array.isArray(rows)) throw new ProcessTableError("The Windows process reading is not an array");
-  return rows.map(row => {
-    if (!row || !Number.isSafeInteger(row.pid)) throw new ProcessTableError("A field of the Windows process reading is invalid");
-    if (row.started_identity === null) return { pid: row.pid, started_identity: null };
-    if (typeof row.started_identity !== "string" || !Number.isFinite(Date.parse(row.started_identity)))
-      throw new ProcessTableError("A field of the Windows process reading is invalid");
-    return { pid: row.pid, started_identity: new Date(row.started_identity).toISOString() };
-  });
+  ].join("\n"));
+  return { file, args, ...WINDOWS_LIMITS, parse(result) {
+    const failure = "Cannot get the Windows process start time";
+    if (result.error || result.status !== 0) throw processReadError("identity", failure, result);
+    let rows: unknown;
+    try { rows = JSON.parse(result.stdout); } catch { throw new ProcessTableError(failure); }
+    if (!Array.isArray(rows)) throw new ProcessTableError("The Windows process reading is not an array");
+    return rows.map(row => {
+      if (!row || !Number.isSafeInteger(row.pid)) throw new ProcessTableError("A field of the Windows process reading is invalid");
+      if (row.started_identity === null) return { pid: row.pid, started_identity: null };
+      if (typeof row.started_identity !== "string" || !Number.isFinite(Date.parse(row.started_identity)))
+        throw new ProcessTableError("A field of the Windows process reading is invalid");
+      return { pid: row.pid, started_identity: new Date(row.started_identity).toISOString() };
+    });
+  } };
+}
+
+/**
+ * 指定したpidだけの開始時刻。readRuntimeProcessesと同じ値を返し、process表に無いpidは返さない。全processの一覧を取らない。
+ * 開始時刻を読めないprocess（別の権限のserviceなど）は、pidがprocess表にある印として `started_identity: null` で返す。
+ */
+export function readProcessIdentities(pids: readonly number[]): IdentityRow[] {
+  // 居ないpidは、OSへ直接聞いて先に除く。全部居なければ、processを起こさない。
+  // macOSのpsは、範囲の外のpidが1つ混ざると、居るprocessの分も出さずに誤りで終わる。
+  const wanted = assertPids(pids).filter(processExists);
+  if (wanted.length === 0) return [];
+  const probe = identityProbe(wanted);
+  return probe.parse(spawnSync(probe.file, probe.args, { encoding: "utf8", env: probe.env, timeout: probe.timeout, maxBuffer: probe.maxBuffer, windowsHide: true }));
+}
+
+/** readProcessIdentitiesの非同期版。利用側のイベントループを止めない。結果と失敗の詳細は同期版と同じ。 */
+export async function readProcessIdentitiesAsync(pids: readonly number[]): Promise<IdentityRow[]> {
+  const wanted = assertPids(pids).filter(processExists);
+  if (wanted.length === 0) return [];
+  const probe = identityProbe(wanted);
+  return probe.parse(await spawnAsync(probe.file, probe.args, { env: probe.env, timeout: probe.timeout, maxBuffer: probe.maxBuffer }));
 }
 
 /** そのpidのprocessが、記録にある本人（pidと開始時刻の組）のまま居るか。居ないと分かっている時はprocessを起こさない。 */

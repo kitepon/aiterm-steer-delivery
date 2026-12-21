@@ -7,7 +7,7 @@ import { z } from "zod";
 import { waitForFileState, writeJson0600 } from "./files.js";
 import { withDeliveryEffect } from "./delivery-effect.js";
 import { DeliveryAdmissionError } from "./delivery-effect.js";
-import { hookOwnerProcess, processIsRunning, readProcessIdentities, readProcessLineage, type RuntimeProcess } from "./process.js";
+import { hookOwnerProcess, processIsRunning, readProcessIdentities, readProcessIdentitiesAsync, readProcessLineage, type RuntimeProcess } from "./process.js";
 import { ClaudeDeliveryError } from "./errors.js";
 import type { ProductProfile } from "./profile.js";
 
@@ -165,8 +165,8 @@ function assertParentAlive(invocation: Invocation): void {
 
 export async function submitClaudeParentAnswer(
   profile: ProductProfile, parent: ClaudeParent, deliveryId: string, text: string,
-  // 既定は、確かめる2個（受信hookと依頼元）だけを読む。`processes` を渡した時は、その一覧で確かめる。
-  runtime: { processes?: () => RuntimeProcess[]; running?: (pid: number, startedIdentity: string) => boolean } = { running: processIsRunning },
+  // 既定は、確かめる2個（受信hookと依頼元）だけを、1回の非同期の読みで確かめる。`processes` を渡した時は、その一覧で確かめる。
+  runtime: { processes?: () => RuntimeProcess[]; running?: (pid: number, startedIdentity: string) => boolean } = {},
 ): Promise<{ queued_submission_id: null }> {
   parent = claudeParentSchema.parse(parent);
   const invocation = readInvocation(profile, parent);
@@ -181,7 +181,8 @@ export async function submitClaudeParentAnswer(
     if (value.delivery_id !== deliveryId) throw new ClaudeDeliveryError("CLAUDE_PARENT_DELIVERY_MISMATCH", "The hook delivery ID does not match", true);
     return true;
   };
-  await waitForFileState(dir, () => {
+  // Cheap file checks first: delivered (true), closed or failed (throws), otherwise undefined.
+  const fastChecks = (): true | undefined => {
     if (emitted()) return true;
     assertOpen(parent);
     const failed = path.join(dir, "failed.json");
@@ -189,25 +190,37 @@ export async function submitClaudeParentAnswer(
       const value = JSON.parse(fs.readFileSync(failed, "utf8"));
       throw new ClaudeDeliveryError("CLAUDE_PARENT_HOOK_FAILED", "Hook output to the parent failed. The answer is kept stored", value.outcome_unknown === true);
     }
-    const rows = runtime.processes?.();
-    const alive = (pid: number, identity: string) => rows
-      ? rows.find(entry => entry.pid === pid)?.started_identity === identity
-      : (runtime.running ?? processIsRunning)(pid, identity);
-    let gone: ClaudeDeliveryError | undefined;
+    return undefined;
+  };
+  const hookClosed = () => new ClaudeDeliveryError("CLAUDE_PARENT_HOOK_CLOSED", "The parent receiving hook has ended. It was not resent automatically", fs.existsSync(path.join(dir, "sending.json")));
+  const parentClosed = () => new ClaudeDeliveryError("CLAUDE_PARENT_PROCESS_CLOSED", "The requesting Claude process has ended. The answer is kept stored");
+  const readHook = () => {
     const hookFile = path.join(dir, "hook.json");
-    if (fs.existsSync(hookFile)) {
-      const hook = z.object({ pid: z.number().int().positive(), started_identity: z.string() }).parse(JSON.parse(fs.readFileSync(hookFile, "utf8")));
-      if (!alive(hook.pid, hook.started_identity)) {
-        gone = new ClaudeDeliveryError("CLAUDE_PARENT_HOOK_CLOSED", "The parent receiving hook has ended. It was not resent automatically", fs.existsSync(path.join(dir, "sending.json")));
-      }
+    return fs.existsSync(hookFile) ? z.object({ pid: z.number().int().positive(), started_identity: z.string() }).parse(JSON.parse(fs.readFileSync(hookFile, "utf8"))) : undefined;
+  };
+  await waitForFileState(dir, () => {
+    if (fastChecks()) return true;
+    const rows = runtime.processes?.();
+    const hook = readHook();
+    if (rows || runtime.running) {
+      const alive = (pid: number, identity: string) => rows ? rows.find(entry => entry.pid === pid)?.started_identity === identity : runtime.running!(pid, identity);
+      let gone: ClaudeDeliveryError | undefined;
+      if (hook && !alive(hook.pid, hook.started_identity)) gone = hookClosed();
+      if (!gone && !alive(invocation.parent_pid, invocation.parent_started_identity)) gone = parentClosed();
+      if (!gone) return undefined;
+      // process表を読む間に、hookが本文を出し終えて終わる事がある。「居ない」と読んだ後に、出し終えた記録を見直す。
+      if (emitted()) return true;
+      throw gone;
     }
-    if (!gone && !alive(invocation.parent_pid, invocation.parent_started_identity)) {
-      gone = new ClaudeDeliveryError("CLAUDE_PARENT_PROCESS_CLOSED", "The requesting Claude process has ended. The answer is kept stored");
-    }
-    if (!gone) return undefined;
-    // process表を読む間（Windowsは約1秒）に、hookが本文を出し終えて終わる事がある。「居ない」と読んだ後に、出し終えた記録を見直す。
-    if (emitted()) return true;
-    throw gone;
+    // Default: one async probe for both PIDs, so the caller's event loop is not blocked (Windows spawns PowerShell per probe).
+    return readProcessIdentitiesAsync(hook ? [hook.pid, invocation.parent_pid] : [invocation.parent_pid]).then(found => {
+      const alive = (pid: number, identity: string) => found.find(entry => entry.pid === pid)?.started_identity === identity;
+      const hookGone = hook !== undefined && !alive(hook.pid, hook.started_identity);
+      if (!hookGone && alive(invocation.parent_pid, invocation.parent_started_identity)) return undefined;
+      // The probe took time: everything may have changed meanwhile, so look at the files again before deciding.
+      if (fastChecks()) return true;
+      throw hookGone ? hookClosed() : parentClosed();
+    });
   });
   // 届いた依頼の置き場を読む物は、もう無い。届かなかった時は消さず、原因を調べる材料として残す。
   // 片付けの失敗を配送の失敗にしない（消せなかった置き場は、後の見回りが消す）。
