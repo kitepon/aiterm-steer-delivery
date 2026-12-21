@@ -17,9 +17,10 @@ test('起こす先のNode: Homebrewは更新でも残る場所、実体が消え
   assert.equal(liveNodeExecutable(cellar, only(cellar, '/opt/homebrew/opt/node/bin/node')), '/opt/homebrew/opt/node/bin/node', '実体がある間も同じ場所（渡した先が、更新の後に使う事がある）');
   assert.equal(liveNodeExecutable('/usr/local/Cellar/node@24/24.2.0/bin/node', only('/usr/local/opt/node@24/bin/node')), '/usr/local/opt/node@24/bin/node');
   assert.equal(liveNodeExecutable(cellar, only(cellar)), cellar, '残る場所が無い時は、今の実体');
-  assert.equal(liveNodeExecutable(cellar, only()), 'node');
+  assert.throws(() => liveNodeExecutable(cellar, only(), { PATH: '' }, 'linux'), error => error.code === 'node_runtime_unavailable' || /node_runtime_unavailable/.test(String(error.code)));
+  assert.equal(liveNodeExecutable(cellar, only('/usr/bin/node'), { PATH: '/usr/bin' }, 'linux'), '/usr/bin/node', '実体が消えた時は、PATHの絶対pathの中のnode');
   assert.equal(liveNodeExecutable('/home/u/.local/lib/node-v24/bin/node', only('/home/u/.local/lib/node-v24/bin/node')), '/home/u/.local/lib/node-v24/bin/node');
-  assert.equal(liveNodeExecutable('/home/u/.nvm/versions/node/v24.1.0/bin/node', only()), 'node', '版ごとの場所へ入れる道具で前の版を消した時');
+  assert.throws(() => liveNodeExecutable('/home/u/.nvm/versions/node/v24.1.0/bin/node', only(), { PATH: '.:rel' }, 'linux'), /node/, '版ごとの場所へ入れる道具で前の版を消した時、相対PATHのnodeは使わない');
   assert.equal(liveNodeExecutable('C:\\Program Files\\nodejs\\node.exe', only('C:\\Program Files\\nodejs\\node.exe')), 'C:\\Program Files\\nodejs\\node.exe');
   assert.equal(liveNodeExecutable(), liveNodeExecutable(process.execPath));
 });

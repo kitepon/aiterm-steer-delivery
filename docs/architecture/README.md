@@ -12,7 +12,7 @@ flowchart LR
  Hooks --> Channels
  Receivers --> Effect["delivery-effect.ts: withDeliveryEffect (queue / dequeue / emit / wake)"]
  Channels --> Effect
- Channels --> Process["process.ts / windows.ts / setup-node.ts"]
+ Channels --> Process["process.ts / windows.ts / setup-node.ts / executable-path.ts"]
  Receivers --> Process
  Setup --> Process
  Receivers --> Vendor["vendor queue / hook / output"]
@@ -37,7 +37,7 @@ Every `src/*.ts` file belongs to exactly one role below.
 | Receivers | `codex-receiver.ts`, `codex-hooks.ts`, `codex-hook-state.ts`, `codex-hook.ts`, `codex-wake.ts`, `codex-wake-main.ts`, `claude-receiver.ts`, `claude-inbox.ts`, `cursor-receiver.ts`, `cursor-receive.ts`, `antigravity-receiver.ts` |
 | Hook entries and admission | `hook-main.ts`, `delivery-effect.ts` |
 | Setup and provider | `hook-setup.ts`, `codex-setup.ts`, `codex-binary.ts`, `aiterm-provider.ts` |
-| Process runtime | `process.ts`, `windows.ts`, `setup-node.ts` |
+| Process runtime | `process.ts`, `windows.ts`, `setup-node.ts`, `executable-path.ts` (absolute-PATH executable lookup; never the current directory) |
 
 ## Boundaries
 

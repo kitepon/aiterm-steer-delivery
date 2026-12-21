@@ -261,8 +261,10 @@ test('resolveAntigravityCli は明示 → PATH → ~/.local/bin の順で解決�
   assert.equal(api.resolveAntigravityCli({ home: root, platform: 'win32', envPath: '' }), join(localBin, 'agy.exe'));
   const pathDir = join(root, 'path-bin');
   mkdirSync(pathDir, { recursive: true });
-  writeFileSync(join(pathDir, 'agy'), '');
-  assert.equal(api.resolveAntigravityCli({ home: root, platform: 'darwin', envPath: pathDir }), 'agy');
+  // The host's own platform: a darwin lookup splits PATH on ':' and rejects a Windows 'C:\\...' directory.
+  const hostAgy = join(pathDir, process.platform === 'win32' ? 'agy.exe' : 'agy');
+  writeFileSync(hostAgy, '');
+  assert.equal(api.resolveAntigravityCli({ home: root, platform: process.platform, envPath: pathDir }), hostAgy);
 });
 
 test('sweepAntigravityPending は期限切れの未結合 pending.json だけを掃除し、結合済みや新しい依頼は残す', t => {

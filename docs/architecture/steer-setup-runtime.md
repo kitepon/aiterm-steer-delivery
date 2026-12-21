@@ -8,7 +8,7 @@
 | CLI | cli.ts/codex-hook.ts/codex-wake-main.ts | profile JSONを読んでruntime functionへ渡す。通常CLIはCodex verify/state/submit/setupのみ。hook/wakeは専用入口 |
 | file書込/待機 | files.ts | wx temp→rename、0600/0700。writeJson0600/writeHookJsonは既存cleanup差を保持。waitForFileStateはfs.watch＋5秒補助inspect、timeout/abort/errorでwatch/timer/listener解放 |
 | process本人性 | process.ts | PID存在、出生identity、argv digest、親lineageを返す。POSIX ps/Windows .NET優先・必要時WMI。lineageの失敗fallbackは既存全process表。観測失敗を死亡と同一視しない |
-| Node/PS起動先 | setup-node.ts/windows.ts | Homebrewは同formula opt、live時に消えたnodeはPATHへ。PowerShell7 Coreとcanonical pathを検証し既定probeをcache。5.1へのfallbackなし。引数引用を各起動方式で維持 |
+| Node/PS起動先 | setup-node.ts/windows.ts | Homebrewは同formula opt、live時に消えたnodeはPATHの絶対path内から探し（executable-path.ts、CWDは見ない）、無ければnode_runtime_unavailable。PowerShell7 Coreとcanonical pathを検証し既定probeをcache。5.1へのfallbackなし。引数引用を各起動方式で維持 |
 | Codex binary/home | codex-binary.ts | 明示CODEX_BIN→local→PATH、Windows npm shimはnative本体、Desktop各OSとCLIは対応版検証。Windows cache4file SHA、Mac署名。保存binary消失時は同探索を再実行しproduct configだけ更新。探索は本資料作成で実行していない |
 | Codex設定計画 | codex-setup.ts planCodexParentHooks | 元JSON/他hook/matcher/順序、自製品位置、他hook移動と空く承認keyを計算。書込前に形式/壊れたsymlinkを拒否。changed=falseは作用しない |
 | Codex設定適用 | applyCodexHookPlan/configureCodexSteer | 他hookの既存trust/enabledを新位置へコピー→backup/temp write/readback→空いたkey掃除。自製品を公式hooks/listとconfig APIで承認・readbackしてからproduct configを保存し旧方式解除。途中失敗は一括rollbackせず現在の例外/部分作用を保持 |
