@@ -295,13 +295,41 @@ export async function submitAntigravityParentAnswer(
     // turn中ならhookが次のinvocationかStopで取る。turnが無い（または途中で終わった）会話だけを一度起こす。
     if (!woken) {
       const conv = parent.conversation_id ?? boundConversation(dir);
-      if (conv && !antigravityConversationActive(parent.hook_root, conv)) { woken = true; await wake(conv); }
+      if (conv && !antigravityConversationActive(parent.hook_root, conv)) {
+        woken = true;
+        try {
+          if (profile) await withDeliveryEffect(profile, { vendor: "antigravity", stage: "wake", delivery_ids: [id], endpoint: parent,
+            native_context: { conversation_id: conv } }, () => wake(conv));
+          else await wake(conv);
+        } catch (error) {
+          if ((error as { outcome_unknown?: unknown } | null)?.outcome_unknown !== false) throw error;
+          // Refused or not started: nothing reached the conversation. Fence the stored answer so a later PreInvocation cannot deliver it.
+          const fenced = fenceAnswer(dir, id, error);
+          if (fenced === "emitted") return { queued_submission_id: null };
+          if (fenced === "fenced") throw error;
+        }
+      }
     }
     if (Date.now() >= deadline) {
       throw new AntigravityDeliveryError("ANTIGRAVITY_PARENT_DELIVERY_UNCLAIMED", "The Antigravity hook did not take the answer in time. The answer is kept stored");
     }
     await delay(options.pollMs ?? 250);
   }
+}
+
+/** Stops the hook from taking a stored answer after a definite wake refusal. "contended" means a hook already claimed it, so its result decides. */
+function fenceAnswer(dir: string, deliveryId: string, error: unknown): "fenced" | "emitted" | "contended" {
+  try { fs.writeFileSync(path.join(dir, "claim.json"), JSON.stringify({ by: "submit_fence", pid: process.pid, at: new Date().toISOString() }) + "\n", { flag: "wx", mode: 0o600 }); }
+  catch (claimError) {
+    if ((claimError as NodeJS.ErrnoException).code === "EEXIST") return fs.existsSync(path.join(dir, "emitted.json")) ? "emitted" : "contended";
+    throw claimError;
+  }
+  if (fs.existsSync(path.join(dir, "emitted.json"))) return "emitted";
+  fs.rmSync(path.join(dir, "answer.json"), { force: true });
+  const code = (error as { delivery_code?: unknown } | null)?.delivery_code;
+  writeJson0600(path.join(dir, "failed.json"), { delivery_id: deliveryId, code: typeof code === "string" ? code : "ANTIGRAVITY_SEND_FAILED",
+    message: error instanceof Error ? error.message : String(error), outcome_unknown: false, at: new Date().toISOString() });
+  return "fenced";
 }
 
 function bindMatchingDelivery(hookRoot: string, conversationId: string, toolName: string, argsDigest: string, requestId: string | null): string | null {
@@ -405,14 +433,12 @@ export async function handleAntigravityHook(
     takeChannelTexts?: (conversationId: string) => Promise<string[]>;
   } = {},
 ): Promise<Record<string, unknown>> {
-  let parsed: unknown;
-  try { parsed = JSON.parse(withoutBom(raw)); }
-  catch { return {}; }
-  if (!record(parsed)) return {};
-  const conversation = conversationIdSchema.safeParse(parsed.conversationId);
-  if (!conversation.success) return {};
-  const conv = conversation.data;
-  const takeAll = async () => [...await takeBoundAnswers(profile, hookRoot, conv), ...(options.takeChannelTexts ? await options.takeChannelTexts(conv) : [])];
+  const { parsed, conv } = parseAntigravityHookInput(raw);
+  const takeAll = async () => {
+    const bound = await takeBoundAnswers(profile, hookRoot, conv);
+    try { return [...bound, ...(options.takeChannelTexts ? await options.takeChannelTexts(conv) : [])]; }
+    catch (error) { if (!bound.length) throw error; return bound; } // the bound answers are already marked emitted; do not lose them
+  };
   switch (parsed.hookEventName) {
     case "PostToolUse": {
       markActive(hookRoot, conv);
@@ -439,4 +465,17 @@ export async function handleAntigravityHook(
     }
     default: return {};
   }
+}
+
+export const ANTIGRAVITY_HOOK_EVENTS = ["PostToolUse", "PreInvocation", "Stop"] as const;
+/** Malformed hook input is a coded error (outcome_unknown=false); nothing was delivered. */
+export function parseAntigravityHookInput(raw: string): { parsed: Record<string, unknown>; conv: string } {
+  const invalid = (reason: string) => new AntigravityDeliveryError("ANTIGRAVITY_HOOK_INPUT_INVALID", reason, false);
+  let parsed: unknown;
+  try { parsed = JSON.parse(withoutBom(raw)); } catch { throw invalid("The hook input is not valid JSON"); }
+  if (!record(parsed) || Array.isArray(parsed)) throw invalid("The hook input must be a JSON object");
+  const conversation = conversationIdSchema.safeParse(parsed.conversationId);
+  if (!conversation.success) throw invalid("The hook input has no valid conversationId");
+  if (!(ANTIGRAVITY_HOOK_EVENTS as readonly unknown[]).includes(parsed.hookEventName)) throw invalid("The hook input has an unsupported hookEventName");
+  return { parsed, conv: conversation.data };
 }

@@ -88,7 +88,7 @@ test('待機: pidの有無は毎回見るが、開始時刻の照合は最初と
   const runtime = { exists: () => { exists += 1; return true; }, identity: () => { identity += 1; return '本人'; } };
   const out = [];
   const waiter = runClaudeChannelWaiter(p, { session_id: session }, text => { out.push(text); },
-    { poll_ms: 5, owner, runtime, owner_check_ms: 20, identity_recheck_ms: 60_000 });
+    { env: {}, poll_ms: 5, owner, runtime, owner_check_ms: 20, identity_recheck_ms: 60_000 });
   await new Promise(resolve => setTimeout(resolve, 260));
   assert.ok(exists >= 5, `pidの有無は確かめの度に見る（${exists}回）`);
   assert.equal(identity, 1, '開始時刻は最初の1回だけ');
@@ -101,7 +101,7 @@ test('待機: pidが無くなったらすぐ終わる。同じpidが別のproces
   const first = openClaudeChannel(t);
   let alive = true;
   const gone = runClaudeChannelWaiter(first.p, { session_id: first.session }, () => assert.fail('出す先が居ない'),
-    { poll_ms: 5, owner: { pid: 4242, started_identity: '本人' }, owner_check_ms: 20, identity_recheck_ms: 60_000,
+    { env: {}, poll_ms: 5, owner: { pid: 4242, started_identity: '本人' }, owner_check_ms: 20, identity_recheck_ms: 60_000,
       runtime: { exists: () => alive, identity: () => '本人' } });
   await new Promise(resolve => setTimeout(resolve, 80));
   alive = false;
@@ -110,7 +110,7 @@ test('待機: pidが無くなったらすぐ終わる。同じpidが別のproces
   const second = openClaudeChannel(t);
   let current = '本人', checks = 0;
   const reused = runClaudeChannelWaiter(second.p, { session_id: second.session }, () => assert.fail('別のprocessへ出さない'),
-    { poll_ms: 5, owner: { pid: 4242, started_identity: '本人' }, owner_check_ms: 20, identity_recheck_ms: 100,
+    { env: {}, poll_ms: 5, owner: { pid: 4242, started_identity: '本人' }, owner_check_ms: 20, identity_recheck_ms: 100,
       runtime: { exists: () => true, identity: () => { checks += 1; return current; } } });
   await new Promise(resolve => setTimeout(resolve, 60));
   current = '使い回した別のprocess';

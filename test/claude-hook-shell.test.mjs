@@ -13,9 +13,11 @@ const fresh = t => { const dir = mkdtempSync(join(tmpdir(), 'steer-shell-')); t.
 const library = JSON.stringify(pathToFileURL(join(process.cwd(), 'dist', 'index.js')).href);
 /** Claude Codeがshell形式のhookを動かすのと同じ形で、書いた1行を動かす（実物で確かめた形: Linuxは`/bin/sh -c`、Windowsは`pwsh -Command`）。 */
 function runThroughShell(command, input) {
+  // A Claude SDK seat sets CLAUDE_CODE_ENTRYPOINT, which switches the channel waiter to non-interactive mode.
+  const { CLAUDE_CODE_ENTRYPOINT: _seat, ...env } = process.env;
   return isWin
-    ? spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], { input, encoding: 'utf8' })
-    : spawnSync('/bin/sh', ['-c', command], { input, encoding: 'utf8' });
+    ? spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command], { input, encoding: 'utf8', env })
+    : spawnSync('/bin/sh', ['-c', command], { input, encoding: 'utf8', env });
 }
 /** hook入口の代わり。runClaudeHookMainを、試験用の置き場で呼ぶ。 */
 function entry(dir, name, { channels = false } = {}) {

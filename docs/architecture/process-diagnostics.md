@@ -1,15 +1,15 @@
-# process読取の公開契約と診断修理
+# Process reader public contract
 
-[担当図](steer-setup-runtime.svg) → [実装](../../src/process.ts) → [全source索引](source-index.md)。現行6734ではnative失敗理由を捨てる。この修理はProcessTableErrorのcode=2と既prefixに安全JSON suffixを追加するだけで、公開関数signature/export map/state/configは変えない。
+[Owner diagram](steer-setup-runtime.svg) → [implementation](../../src/process.ts). A terminal native read failure raises `ProcessTableError` (code 2) whose message keeps the existing prefix and appends a safe JSON suffix. The public function signatures, export map, state and config are unaffected by the suffix.
 
-| 入口 | OSへの照会 | 成功/不在/失敗 |
+| Entry | OS query | Success / absent / failure |
 | --- | --- | --- |
-| readRuntimeProcesses | POSIX ps全表 / Windows PS7 CIM | tableをparse。native拒否はtable失敗、parse不良は既parse例外 |
-| readProcessIdentities | 存在照合後POSIX ps指定PID / PS7 .NET・必要時WMI | PID/出生、空集合/消失は空配列、読取不能はidentity失敗。既status1+空stdoutの意味を保持 |
-| readProcessLineage | POSIX祖先を最大depth / PS7 .NET | 先祖行。POSIX先頭失敗/Windows読取失敗は全表fallback、途中POSIX失敗は既部分lineage。fallback table失敗だけならprobe=tableを返す |
+| readRuntimeProcesses | POSIX `ps` full table / Windows PS7 CIM | Parses the table. A native refusal is a table failure; unparsable output keeps the existing parse error |
+| readProcessIdentities | After an existence check: POSIX `ps` for the given PIDs / PS7 .NET, WMI where required | PID and start identity. An empty set or vanished PID is an empty array; an unreadable result is an identity failure. Status 1 with empty stdout still means absent |
+| readProcessLineage | POSIX ancestors up to a maximum depth / PS7 .NET | Ancestor rows. A failure at the first POSIX step or any Windows failure falls back to the full table; a later POSIX failure keeps the partial lineage. If only the fallback table fails, the error reports probe=table |
 
-内部caller: channel.tsのowner/waiter/claim、claude-receiver.tsのhook親/配送本人性、codex-hook-state.tsの親lineage/claim、codex-hooks.tsの自身identity、codex-setup.tsの稼働process一覧。公開index.tsは3読取と関連helperをexportし、外部Aiterm/Bridge等も利用する。CLIはmessageをJSON返却、hookはstderr、Aitermはtool textへ射影する。数値code=2とconsumer側のCLI_FAILED等は別契約である。
+Internal callers: `channel.ts` (owner, waiter, claim), `claude-receiver.ts` (hook parent and delivery identity), `codex-hook-state.ts` (parent lineage, claim), `codex-hooks.ts` (own identity), `codex-setup.ts` (running process list). `index.ts` exports the three readers and their helpers for external consumers such as Aiterm and Bridge. The CLI returns the message as JSON, hooks write it to stderr, and Aiterm projects it into tool text. The numeric code 2 and consumer-side codes such as `CLI_FAILED` are separate contracts.
 
-追加suffixはcomponent=aiterm-steer-delivery、probe=table/identity/lineage、allowlistされたerror.code（未知はUNKNOWN、error無しnull）、native status/signal、stdout_bytes/stderr_bytes。native message/cause、自由stderr/stdout、command/argv/pathを例外へ保存しない。観測不能は成功/死亡に丸めない。10秒/15秒のtimeout、maxBuffer、既fallback/parse/成功条件を変えない。
+The suffix carries component=aiterm-steer-delivery, probe=table/identity/lineage, the allowlisted `error.code` (unknown codes become UNKNOWN, no error is null), native status and signal, and stdout_bytes/stderr_bytes. The exception never stores the native message or cause, free-form stderr/stdout, or command, argv or paths. An unobservable result is never rounded to success or death. The 10 s / 15 s timeouts, maxBuffer and the existing fallback, parse and success conditions are unchanged.
 
-対象版の全caller/test/fixture/config/exportはsource-indexと既test群へ接続。新直接fixtureで既失敗に安全detailが残ること、未知code/null出力/UTF8 byte数/秘密sentinel/不在/lineage fallbackを確認する。必要な既channel/Claude/Codex契約を回帰確認する。実Macで起きた旧失敗のerrnoやloaded版はunknown、診断修理は復旧証明にならない。変更前後の直接結果とpack/3OSは担当成果へ固定し、未実施を明示する。
+Tests: a direct fixture checks that an existing failure keeps its safe detail (unknown code, null output, UTF-8 byte counts, secret sentinel, absent PID, lineage fallback), and the existing channel, Claude and Codex tests cover the callers. A diagnostic suffix explains a failure; it does not prove recovery.

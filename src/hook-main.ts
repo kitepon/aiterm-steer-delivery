@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { antigravityHookRoot, claudeHookRoot, cursorHookRoot, type ProductProfile } from "./profile.js";
 import { runCodexResultHook } from "./codex-hooks.js";
 import { prepareClaudeHookRequest, runClaudeResultHook, closeClaudeParentSession } from "./claude-receiver.js";
-import { handleCursorHook } from "./cursor-receiver.js";
+import { handleCursorHook, parseCursorHookInput } from "./cursor-receiver.js";
 import { handleAntigravityHook } from "./antigravity-receiver.js";
 import { withoutBom } from "./files.js";
 import { runCursorReceive } from "./cursor-receive.js";
@@ -87,27 +87,41 @@ export async function runClaudeHookMain(profile: ProductProfile, root: string = 
 }
 
 /**
- * hookの実行記録を`<hook root>/hook-events.log`へ1行JSONで足す。event名・会話ID・tool_use_id・所要・終了code・失敗の符号だけで、
- * 本文・引数・stderrの文は書かない。PreToolUseの記録が欠けた時に、hookが走ったか・timeoutに近かったかを後から確かめる為。
- * 記録の失敗でhookの結果を変えない。
+ * hookの実行記録を`<hook root>/hook-events.log`へ1行JSONで足す（Claude・Cursor・Antigravity共通）。event名・会話ID・tool_use_id・所要・終了code・
+ * 失敗の符号だけで、本文・引数・tool出力・stdin・エラーの文は書かない。記録の失敗でhookの結果を変えない。
  */
-function recordClaudeHookEvent(root: string, event: unknown, started: number, failure: unknown): void {
+function recordHookEvent(root: string | undefined, event: unknown, started: number, failure: unknown,
+  ids: { eventKey: string; idKeys: [outKey: string, inKey: string][]; toolUse?: boolean }): void {
+  if (!root) return;
   try {
-    const input = event !== null && typeof event === "object" ? event as Record<string, unknown> : {};
+    const input = event !== null && typeof event === "object" && !Array.isArray(event) ? event as Record<string, unknown> : {};
     const safe = (value: unknown, pattern: RegExp) => typeof value === "string" && pattern.test(value) ? value : null;
-    const message = failure instanceof Error ? failure.message : failure === undefined ? "" : "CLAUDE_PARENT_HOOK_FAILED";
+    const message = failure instanceof Error ? failure.message : failure === undefined ? "" : "HOOK_FAILED";
     const code = (failure as { delivery_code?: unknown } | undefined)?.delivery_code;
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     const file = path.join(root, "hook-events.log");
     // shortcut: 1MBを超えたら前の世代を1つだけ残して入れ替える, 長い保全が要る時に世代管理へ上げる
     try { if (fs.statSync(file).size > 1_000_000) fs.renameSync(file, `${file}.1`); } catch { /* まだ無い */ }
     fs.appendFileSync(file, JSON.stringify({
-      at: new Date(started).toISOString(), event: safe(input.hook_event_name, /^[A-Za-z]{1,32}$/u),
-      session_id: safe(input.session_id, /^[0-9a-fA-F-]{36}$/u), tool_use_id: safe(input.tool_use_id, /^[A-Za-z0-9_-]{1,160}$/u),
+      at: new Date(started).toISOString(), event: safe(input[ids.eventKey], /^[A-Za-z]{1,32}$/u),
+      ...Object.fromEntries(ids.idKeys.map(([out, key]) => [out, safe(input[key], /^[A-Za-z0-9._:-]{1,200}$/u)])),
+      ...(ids.toolUse ? { tool_use_id: safe(input.tool_use_id, /^[A-Za-z0-9_-]{1,160}$/u) } : {}),
       ms: Date.now() - started, exit: process.exitCode ?? 0,
       code: typeof code === "string" ? code : (failure === undefined ? null : (/^[A-Z][A-Z0-9_]*/u.exec(message)?.[0] ?? "FAILED")),
     }) + "\n", { mode: 0o600 });
   } catch { /* 記録の失敗でhookを止めない */ }
+}
+
+const recordClaudeHookEvent = (root: string, event: unknown, started: number, failure: unknown) =>
+  recordHookEvent(root, event, started, failure, { eventKey: "hook_event_name", idKeys: [["session_id", "session_id"]], toolUse: true });
+
+/** 複数のrootへ記録しない。既にある置き場があればそこへ、無ければ先頭へ1か所だけ。 */
+function logRoot(roots: readonly string[]): string | undefined {
+  return roots.find(each => fs.existsSync(each)) ?? roots[0];
+}
+
+function lenientJson(input: string): unknown {
+  try { return JSON.parse(withoutBom(input)); } catch { return null; }
 }
 
 /**
@@ -116,14 +130,18 @@ function recordClaudeHookEvent(root: string, event: unknown, started: number, fa
  * 環境から置き場を決める製品はMCPとhookで置き場が割れる。配送記録の無い置き場では何もしない。
  */
 export async function runCursorHookMain(profile: ProductProfile, root: string | readonly string[] = cursorHookRoot(profile)): Promise<void> {
+  const started = Date.now();
+  const roots = typeof root === "string" ? [root] : [...new Set(root)];
+  let input = "", failure: unknown;
   try {
-    const input = await readStdin();
+    input = await readStdin();
+    // Malformed input is a coded error even when no root is given.
+    parseCursorHookInput(input);
     if (profile.delivery_admission) {
-      const roots = typeof root === "string" ? [root] : [...new Set(root)];
       if (roots.length !== 1 || profile.channels)
         throw new DeliveryAdmissionError("DELIVERY_ADMISSION_UNSUPPORTED", "The Cursor output port for multiple scopes/channels is not connected");
       let emitted = false;
-      const result = await handleCursorHook(profile, input.length ? input : "{}", roots[0], async value => {
+      const result = await handleCursorHook(profile, input, roots[0], async value => {
         await new Promise<void>((resolve, reject) => process.stdout.write(`${JSON.stringify(value)}\n`, error => error ? reject(error) : resolve()));
         emitted = true;
       });
@@ -131,16 +149,14 @@ export async function runCursorHookMain(profile: ProductProfile, root: string | 
       return;
     }
     const result: Record<string, unknown> = {};
-    for (const each of typeof root === "string" ? [root] : [...new Set(root)]) {
-      const found = await handleCursorHook(profile, input.length > 0 ? input : "{}", each);
+    for (const each of roots) {
+      const found = await handleCursorHook(profile, input, each);
       if (typeof found.additional_context === "string") {
         result.additional_context = typeof result.additional_context === "string" ? `${result.additional_context}\n\n${found.additional_context}` : found.additional_context;
       }
     }
     if (profile.channels) {
-      if (profile.delivery_admission) throw new DeliveryAdmissionError("DELIVERY_ADMISSION_UNSUPPORTED", "The channel input execution port is not connected");
-      let event: unknown = null;
-      try { event = JSON.parse(input); } catch { /* 単発配送と同じく、読めない入力には何も返さない */ }
+      const event = lenientJson(input);
       if (event !== null && typeof event === "object") {
         await handleCursorChannelHook(profile, event as Record<string, unknown>, text => {
           result.additional_context = typeof result.additional_context === "string" ? `${result.additional_context}\n\n${text}` : text;
@@ -149,8 +165,11 @@ export async function runCursorHookMain(profile: ProductProfile, root: string | 
     }
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } catch (error) {
+    failure = error;
     process.stderr.write(`${error instanceof Error ? error.message : "CURSOR_PARENT_HOOK_FAILED"}\n`);
     process.exitCode = 2;
+  } finally {
+    recordHookEvent(logRoot(roots), lenientJson(input), started, failure, { eventKey: "hook_event_name", idKeys: [["conversation_id", "conversation_id"]] });
   }
 }
 
@@ -191,17 +210,25 @@ export async function runChannelReceiveMain(profile: ProductProfile, argv: strin
 
 /** Antigravityが起動する公式hook（PostToolUse / PreInvocation / Stop）。結合と、届いた回答の差し込み（injectSteps / continue）を行う。 */
 export async function runAntigravityHookMain(profile: ProductProfile, root: string = antigravityHookRoot(profile)): Promise<void> {
+  const started = Date.now();
+  let input = "", failure: unknown;
   try {
-    const input = await readStdin();
-    const output = await handleAntigravityHook(profile, input.length ? input : "{}", root, profile.channels ? {
+    input = await readStdin();
+    const output = await handleAntigravityHook(profile, input, root, profile.channels ? {
       bindChannel: (conv, toolName, digest, requestId) => bindAntigravityChannel(profile, conv, toolName, digest, requestId),
       takeChannelTexts: conv => takeAntigravityChannelTexts(profile, conv),
     } : {});
     process.stdout.write(`${JSON.stringify(output)}\n`);
   } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : "ANTIGRAVITY_PARENT_HOOK_FAILED"}\n`);
+    failure = error;
+    // Antigravity must always get a JSON object. Malformed input is not a failure of the CLI, so it exits 0 (the code is in hook-events.log).
     process.stdout.write("{}\n");
-    process.exitCode = 1;
+    if ((error as { delivery_code?: unknown } | null)?.delivery_code !== "ANTIGRAVITY_HOOK_INPUT_INVALID") {
+      process.stderr.write(`${error instanceof Error ? error.message : "ANTIGRAVITY_PARENT_HOOK_FAILED"}\n`);
+      process.exitCode = 1;
+    }
+  } finally {
+    recordHookEvent(root, lenientJson(input), started, failure, { eventKey: "hookEventName", idKeys: [["conversation_id", "conversationId"]] });
   }
 }
 

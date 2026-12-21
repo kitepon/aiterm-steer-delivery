@@ -197,17 +197,23 @@ function inject(hookRoot: string, conv: string): { delivery_id: string; text: st
   return texts;
 }
 
-export async function handleCursorHook(profile: ProductProfile, raw: string, hookRoot: string,
-  nativeEmit?: (output: Record<string, unknown>) => Promise<void>): Promise<Record<string, unknown>> {
+/** Malformed hook input is a coded error (outcome_unknown=false); nothing was delivered. */
+export function parseCursorHookInput(raw: string): { event: Record<string, unknown>; name: string; conv: string } {
+  const invalid = (reason: string) => new CursorDeliveryError("CURSOR_HOOK_INPUT_INVALID", reason, false);
   let parsed: unknown;
-  try { parsed = JSON.parse(withoutBom(raw)); }
-  catch { return {}; }
-  if (parsed === null || typeof parsed !== "object") return {};
+  try { parsed = JSON.parse(withoutBom(raw)); } catch { throw invalid("The hook input is not valid JSON"); }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw invalid("The hook input must be a JSON object");
   const event = parsed as Record<string, unknown>;
   const name = event.hook_event_name;
-  if (name !== "afterMCPExecution" && name !== "postToolUse" && name !== "postToolUseFailure") return {};
+  if (name !== "afterMCPExecution" && name !== "postToolUse" && name !== "postToolUseFailure") throw invalid("The hook input has an unsupported hook_event_name");
   const conv = conversationId(event.conversation_id);
-  if (!conv) return {};
+  if (!conv) throw invalid("The hook input has no valid conversation_id");
+  return { event, name, conv };
+}
+
+export async function handleCursorHook(profile: ProductProfile, raw: string, hookRoot: string,
+  nativeEmit?: (output: Record<string, unknown>) => Promise<void>): Promise<Record<string, unknown>> {
+  const { event, name, conv } = parseCursorHookInput(raw);
   const toolName = typeof event.tool_name === "string" ? event.tool_name : "";
   if (profile.dispatch_tools.includes(toolBaseName(profile, toolName))) {
     const payload = name === "afterMCPExecution" ? event.result_json : event.tool_output;

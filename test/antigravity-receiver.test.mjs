@@ -215,6 +215,7 @@ test('delivery_admission (required: true) が queue と emit の両作用口を�
 
   assert.deepEqual(seen, [
     { vendor: 'antigravity', stage: 'queue', ids: [deliveryId] },
+    { vendor: 'antigravity', stage: 'wake', ids: [deliveryId] },
     { vendor: 'antigravity', stage: 'emit', ids: [deliveryId] },
   ]);
 });

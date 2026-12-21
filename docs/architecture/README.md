@@ -1,23 +1,44 @@
-# Steer正式版の機能図
+# Steer architecture
 
-Steerの機能図。現在の実file SHA・関数位置は[source-index](source-index.md)が正本。
+Steer delivers text from a product (an MCP server or CLI) to the AI conversation that called it. This page is the entry point; each diagram owns one role.
 
 ```mermaid
 flowchart LR
- Consumer["Aiterm / Bridge / other consumer"] --> API["index.ts / CLI + ProductProfile"]
+ Consumer["Aiterm / Bridge / other consumer"] --> API["index.ts exports / cli.ts + ProductProfile (profile.ts)"]
  API --> Channels["channel.ts: storage + delivery + output"]
- API --> Receivers["Codex / Claude / Cursor receivers"]
- API --> Setup["hook setup / binary / provider"]
- Channels --> Process["process.ts / windows.ts"]
+ API --> Receivers["codex / claude / cursor / antigravity receivers"]
+ API --> Setup["hook-setup / codex-setup / codex-binary / aiterm-provider"]
+ Hooks["hook-main.ts: runXxxHookMain entries"] --> Receivers
+ Hooks --> Channels
+ Receivers --> Effect["delivery-effect.ts: withDeliveryEffect (queue / dequeue / emit / wake)"]
+ Channels --> Effect
+ Channels --> Process["process.ts / windows.ts / setup-node.ts"]
  Receivers --> Process
  Setup --> Process
  Receivers --> Vendor["vendor queue / hook / output"]
  Setup --> Provider["Aiterm public CLI"]
+ Effect --> Admission["product delivery_admission callback"]
 ```
 
-- [channel](channel.md) / [図](channel.svg): 保存、競合、待機、出力。
-- [vendor receiver図](steer-receivers.svg): 受付と表示、unknown保持。Codex App Serverへの要求の時間切れ（既定15秒）は、時計が切れた後に一度だけ待ち、その間にすでに届いている返事を先に読む（0.5.3）。呼んだprocessの動きが止まっていた時間を、相手の無応答として数えない。
-- [setup/runtime/provider](steer-setup-runtime.md) / [図](steer-setup-runtime.svg): process本人性、設定、依存解決、外部窓口。
-- [process公開失敗契約](process-diagnostics.md): 正式6734の基準動作と候補に実装した診断追加、caller、試験範囲。
+- [channel](channel.md) / [diagram](channel.svg): storage, claims, waiting, output, and the Antigravity admission stages (queue, wake, batch emit with restore on refusal).
+- [receivers diagram](steer-receivers.svg): the four vendor receivers, the hook entry points, delivery admission, and how uncertainty (`outcome_unknown`) is kept. A Codex App Server request that times out waits one more turn of the event loop and first reads an answer already in the pipe, so a blocked caller is not counted as an unresponsive peer.
+- [setup / runtime / provider](steer-setup-runtime.md) / [diagram](steer-setup-runtime.svg): process identity, configuration, binary discovery, and the Aiterm provider.
+- [process failure contract](process-diagnostics.md): what the process readers report when the OS cannot answer.
+- [ADR 0001](../adr/0001-native-delivery-admission.md): the delivery admission contract and its per-vendor matrix.
 
-Aitermとの接続は[正式0.63.6親配送caller](https://github.com/kitepon/aiterm-mcp/blob/v0.63.6/src/parent-delivery.ts)、[公開契約](https://github.com/kitepon/aiterm-mcp/blob/v0.63.6/README.md)を参照する。Aiterm内部refactor候補の稼働は仮定しない。BridgeのDB/予約/receipt、各Hostの更新はconsumer所有。
+## Source map
+
+Every `src/*.ts` file belongs to exactly one role below.
+
+| Role | Files |
+| --- | --- |
+| Public surface | `index.ts`, `cli.ts`, `profile.ts`, `errors.ts`, `files.ts` |
+| Channels | `channel.ts` |
+| Receivers | `codex-receiver.ts`, `codex-hooks.ts`, `codex-hook-state.ts`, `codex-hook.ts`, `codex-wake.ts`, `codex-wake-main.ts`, `claude-receiver.ts`, `claude-inbox.ts`, `cursor-receiver.ts`, `cursor-receive.ts`, `antigravity-receiver.ts` |
+| Hook entries and admission | `hook-main.ts`, `delivery-effect.ts` |
+| Setup and provider | `hook-setup.ts`, `codex-setup.ts`, `codex-binary.ts`, `aiterm-provider.ts` |
+| Process runtime | `process.ts`, `windows.ts`, `setup-node.ts` |
+
+## Boundaries
+
+Aiterm is a consumer: it reaches Steer through the package exports and the `aiterm-steer-delivery` CLI, and Steer reaches Aiterm only through its public provider command (`aiterm-parent-delivery`; see the [Aiterm repository](https://github.com/kitepon/aiterm-mcp)). Bridge databases, reservations and receipts, and each host's updates, belong to the consumer.

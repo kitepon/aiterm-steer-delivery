@@ -1,35 +1,28 @@
-# Native delivery admission（隔離開発）
+# ADR 0001: Native delivery admission
 
-2026-10-21、feat/cascade-admission。公開版0.4.7へ反映していない。
-製品の実行世代/停止fenceは製品が所有し、このlibraryに別graph/ID/配送queue/再送を作らない。
+Status: accepted. The product owns its execution generation and stop fence. This library creates no second graph, ID, delivery queue or resend.
 
-`ProductProfile.delivery_admission={required:true,run(effect,action)}`は、実native作用直前に製品の受付を呼ぶ。
-既存delivery_ids、queue/dequeue/emit/wake、vendor、実endpointと最小native_contextだけを渡す。
-callbackはactionを一度だけ呼んで応答まで待つ。libraryは本来のnative receiptを維持し、
-未発行/重複/逃げたcallback/runnerがnative応答前に返った場合を成功にしない。
-`DELIVERY_ADMISSION_CONTRACT`はこの内部callback契約の版/対応を宣言する。暗号認証ではない。
+`ProductProfile.delivery_admission = { required: true, run(effect, action) }` calls the product's admission immediately before the actual native effect. It passes only the existing delivery_ids, the stage (queue / dequeue / emit / wake), the vendor, the real endpoint and a minimal native_context. The callback must call `action` once and wait for its response. The library keeps the native receipt and never reports success when the action was not issued, was issued twice, escaped the callback, or the runner returned before the native response. `DELIVERY_ADMISSION_CONTRACT` declares the version and capabilities of this internal callback contract; it is not cryptographic authentication.
 
-作用口:
+A refusal before the action has `outcome_unknown = false` and nothing was issued. A lost or unconfirmed native response has `outcome_unknown = true`.
 
-- Codex: App Server initialize等の事前照会の後、queue/add直前、同期hookのqueue/delete直前、
-  同じhookの実stdout出力（複数existing deliveryを一度で出す場合を含む）、リンクopener直前。
-  wakeのキュー確認待ちはnative作用受付の外で行う。
-  native_contextにはsession_id/turn_idに加えhook_event_name（PostToolUse/Stop）を渡す。
-  Stopのdecision:blockで返した本文を、そのhookのturn_idの完了と同一視しない。
-  製品がnative参照を記録しても、受取executionの対応と終了fenceは別に証明する。
-- Claude: answer.jsonの公開、実stderr出力、asyncRewakeのexit-2設定を別段階で受付する。
-  required時のhookはresume作用口も必須。拒否/例外をexit 2へ変えず1で返す。
-  runtime.identity/parentAliveはfixture注入用で、既定のnative照会を変更しない。
-- Cursor: optional profile付きのanswer.json公開、背景受信の実stdout、単一rootのhook実stdout。
-  guarded hookはnativeEmitを必須とし、モデル向け返りだけを作って先にleaseを解放しない。
-  native conversation_idを製品へ渡す。拒否時はfailed記録を残し、次のreceiverでdelivered_by_hookと偽らない。
+## Effect ports by vendor
 
-callback自体は別processへシリアライズできない。wake profileにはrequired=trueを残し、runを除く。
-子processにresolverが無ければopener直前で拒否する。製品は同じstate/socket scopeのresolverを
-各hook/receiverへ構築する必要がある。旧profileの省略は既存動作を維持するが、
-protected scopeをその旧profileへ戻す配布/混在を製品のcoverage確認無しで許可してはならない。
+| Vendor | queue | dequeue | emit | wake | Not supported with required admission |
+| --- | --- | --- | --- | --- | --- |
+| Codex | `thread/queue/add` (after the initialize-style pre-queries) | the synchronous hook's `queue/delete` | the same hook's real stdout, including several existing deliveries at once; native_context carries session_id, turn_id and hook_event_name (PostToolUse / Stop) | the link opener (the wait for the queue check is outside the effect) | none |
+| Claude | publishing `answer.json` | none | the real stderr output | the asyncRewake exit-2 signal (the hook also needs the resume port; a refusal or exception exits 1, never 2) | channels (`DELIVERY_ADMISSION_UNSUPPORTED`) |
+| Cursor | `answer.json` publication (with a profile) | none | the background receiver's stdout and the single-root hook's stdout; native_context carries conversation_id and hook_event_name | none | several roots, channels |
+| Antigravity | one-shot `answer.json`; channel inbox write | none | the hook's batch emit for a conversation (one admission covers every claimed text across the conversation's open channels); native_context carries conversation_id | `agy --conversation <id> -p` (one-shot and channel); a refused wake never starts agy and the admitted text stays queued | the background channel receiver (`receiveFromChannel` raises `DELIVERY_ADMISSION_UNSUPPORTED`) |
 
-未対応は隠さない。guarded Cursorの複数root/channel一括出力と長期channelはUNSUPPORTED。
-公開alias/consumerで新しいprofile引数を落とさない接続、実native endpoint/世代/turnの証拠、
-各processのscope/participant確認、最終process終了/再開の実CLI受入は製品側で未完了。
-本段階のfake試験を4CLI実受入や配布/本番反映の完了としない。
+Antigravity rules:
+
+- A channel emit refused with `outcome_unknown = false` restores every claimed text to `inbox/<original name>` (mode 0600) and removes its claim, so `channelDeliveryState` reads `queued` and the next hook retries. An emit with `outcome_unknown !== false` settles the claims as `unknown`.
+- A one-shot wake refused with `outcome_unknown = false` fences the delivery directory (`claim.json` exclusive create), removes `answer.json` and writes `failed.json`, so no later hook delivers it. If `emitted.json` already exists the submit returns normally.
+- Malformed hook input is a coded error (`ANTIGRAVITY_HOOK_INPUT_INVALID` / `CURSOR_HOOK_INPUT_INVALID`, `outcome_unknown = false`); no effect is attempted.
+
+Claude hook details: `runtime.identity` and `parentAlive` exist for fixture injection and do not change the default native queries. Cursor's guarded hook requires `nativeEmit`, produces only the model-facing return, and never releases the lease first. A refused Cursor hook leaves a failed record, so the next receiver does not report `delivered_by_hook`.
+
+A callback cannot be serialized into another process. A wake profile keeps `required = true` and drops `run`; a child process without a resolver refuses before the opener. The product builds a resolver for the same state/socket scope in every hook and receiver. A legacy profile that omits admission keeps the existing behavior, but a protected scope must not be handed back to such a profile without the product's coverage check.
+
+Product-side items remain outside this library: connecting the public alias and consumers so new profile arguments are not dropped, evidence of the real native endpoint, generation and turn, per-process scope/participant checks, and real-CLI acceptance of final process exit and resume. Fake-vendor tests here are not a real four-CLI acceptance or a deployment.

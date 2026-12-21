@@ -216,7 +216,7 @@ The raw inbox post has no same-connection acknowledgement proving conversation a
 
 ## Errors and delivery states
 
-Delivery errors are `SteerDeliveryError` (`CodexDeliveryError`, `ClaudeDeliveryError`, `CursorDeliveryError`, `ChannelError`) with:
+Delivery errors are `SteerDeliveryError` (`CodexDeliveryError`, `ClaudeDeliveryError`, `CursorDeliveryError`, `AntigravityDeliveryError`, `ChannelError`, `DeliveryAdmissionError`) with:
 
 - `delivery_code`: a stable reason, for example `CLAUDE_PARENT_HOOK_UNAVAILABLE` or `CHANNEL_CLOSED`;
 - `outcome_unknown`: `true` when the text may or may not have reached the parent. Do not resend automatically.
@@ -273,4 +273,4 @@ CI runs the tests on Ubuntu, macOS, and Windows. Pushing a `v<version>` tag publ
 
 ## Architecture
 
-[Product boundaries and source index](docs/architecture/README.md).
+[Architecture overview, source map and product boundaries](docs/architecture/README.md).
