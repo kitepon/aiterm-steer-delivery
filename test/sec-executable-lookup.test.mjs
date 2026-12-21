@@ -77,7 +77,7 @@ const fakeRun = (list, signedApps, calls) => (file, args) => {
   if (file === '/usr/bin/codesign') {
     const [verify, strict, flag, requirement, target] = args;
     assert.deepEqual([verify, strict, flag], ['--verify', '--strict', '-R']);
-    const isBinary = target.endsWith('/Contents/Resources/codex');
+    const isBinary = !target.endsWith('.app'); // separator agnostic: the app path ends in .app, the CLI path does not
     assert.equal(requirement, isBinary ? CODEX_DESKTOP_BINARY_REQUIREMENT : CODEX_DESKTOP_APP_REQUIREMENT);
     return { status: signedApps.some(app => target.startsWith(app)) ? 0 : 3 };
   }
@@ -117,6 +117,6 @@ test('SEC-268: a self-signed bundle beside the official one is ignored and the o
 test('SEC-268: a bundle whose app is signed but whose bundled CLI is not is rejected', t => {
   const { paths, list } = desktop(t, ['mixed']);
   const run = fakeRun(list, [paths.mixed], []);
-  const partial = (file, args) => file === '/usr/bin/codesign' && args[4].endsWith('/Contents/Resources/codex') ? { status: 3 } : run(file, args);
+  const partial = (file, args) => file === '/usr/bin/codesign' && !args[4].endsWith('.app') ? { status: 3 } : run(file, args);
   assert.throws(() => findDesktopBinary(partial, () => 'codex-cli 0.200.0'), error => error.code === 'codex_desktop_not_identified');
 });
