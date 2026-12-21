@@ -46,7 +46,7 @@ export interface ReceiveOutput extends CursorReceiveReader {
  * 親が終わると、親が持っていたstdoutの読み口が閉じる。POSIXのNodeは子のstdoutをsocketでつなぐので、閉じた時点で分かる。
  * それ以外（Windowsのpipeなど）は、書いてみて失敗するかで確かめる。
  */
-export function stdoutOutput(): ReceiveOutput {
+export function stdoutOutput(): ReceiveOutput & { emitStrict(value: unknown): Promise<void> } {
   let socket: net.Socket | null = null;
   try {
     // process.stdoutは読み口を開かないので、相手が閉じても気づけない。同じfdを読み書きのsocketとして開く。
@@ -73,6 +73,8 @@ export function stdoutOutput(): ReceiveOutput {
     gone,
     probe: () => write("\n"),
     emit: async value => { await write(JSON.stringify(value) + "\n"); },
+    // For a caller that marks text delivered only after the write: a failed write throws.
+    emitStrict: async value => { if (!await write(JSON.stringify(value) + "\n")) throw new Error("The reader is gone; the output was not written"); },
     close: () => { socket?.destroy(); },
   };
 }

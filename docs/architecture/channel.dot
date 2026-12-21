@@ -4,7 +4,7 @@ digraph channel {
  edge [fontname="DejaVu Sans",fontsize=10,color="#526070"];
  bridge [label="Bridge owns DB + delivery reservation\npasses profile / channel / delivery ID / text",fillcolor="#f0f0f0"];
  read [label="channel.ts: readChannel / channelClosed\nvalidate UUID + schema + closed mark"];
- queue [label="channel.ts: sendToChannel → inbox persistence\ninbox item; atomic hard-link admission\nAntigravity: queue admission first; then wake admission (best effort)\nreturns queued (not emitted)"];
+ queue [label="channel.ts: sendToChannel → inbox persistence\ninbox item; atomic hard-link admission\nAntigravity: queue admission first; then one coalesced wake (waking/<conv>.json lock, one admission, one agy)\nreturns queued (not emitted)"];
  claim [label="channel.ts: claimPending\nexclusive claim / sender identity / original inbox name\nstate = sending"];
  emit [label="channel.ts: emitClaimed\nvendor hook / background receiver output"];
  emitted [label="channel.ts: settle emitted\nwrite emitted record, then remove claim"];

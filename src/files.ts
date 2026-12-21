@@ -38,9 +38,11 @@ export function writeHookJson(file: string, value: unknown): void {
 
 /** directory内の状態変化を待つ。inspectが値を返した時点でresolveする。timeoutMsを省くと期限なし。
  * signalがabortされると WAIT_FOR_FILE_ABORTED でrejectする。 */
-export function waitForFileState<T>(dir: string, inspect: () => T | undefined, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
+export function waitForFileState<T>(dir: string, inspect: () => T | undefined | Promise<T | undefined>, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
     let finished = false;
+    // An async inspect runs one at a time; a change that arrives meanwhile triggers one trailing check instead of waiting for the 5 s timer.
+    let running = false, dirty = false;
     let timer: NodeJS.Timeout | undefined;
     let timeout: NodeJS.Timeout | undefined;
     const watcher = fs.watch(dir, () => check());
@@ -54,12 +56,22 @@ export function waitForFileState<T>(dir: string, inspect: () => T | undefined, t
       if (error) reject(error); else resolve(value as T);
     };
     const abort = () => finish(new Error("WAIT_FOR_FILE_ABORTED"));
-    const check = () => {
+    const check = (): void => {
       if (finished) return;
-      try {
-        const value = inspect();
-        if (value !== undefined) finish(null, value);
-      } catch (error) { finish(error); }
+      if (running) { dirty = true; return; }
+      let value: T | undefined | Promise<T | undefined>;
+      try { value = inspect(); } catch (error) { finish(error); return; }
+      if (value instanceof Promise) {
+        running = true;
+        value.then(settled => {
+          running = false;
+          if (finished) return;
+          if (settled !== undefined) { finish(null, settled); return; }
+          if (dirty) { dirty = false; check(); }
+        }, error => { running = false; finish(error); });
+        return;
+      }
+      if (value !== undefined) finish(null, value);
     };
     watcher.on("error", error => finish(error));
     timer = setInterval(check, 5000);

@@ -19,7 +19,7 @@ import { DeliveryAdmissionError, withDeliveryEffect } from "./delivery-effect.js
 import { liveNodeExecutable } from "./setup-node.js";
 import { submitCodexParentAnswer, type CodexParent, type CodexReceiverRuntime } from "./codex-receiver.js";
 import type { ClaudeParent } from "./claude-receiver.js";
-import { antigravityConversationActive, wakeAntigravityConversation } from "./antigravity-receiver.js";
+import { antigravityConversationActive, wakeAntigravityConversation, wakeAntigravityOnce } from "./antigravity-receiver.js";
 import { windowsStartProcessArgumentList } from "./windows.js";
 import type { WaitProcess } from "./cursor-receive.js";
 
@@ -90,11 +90,14 @@ export function openChannel(
   }
   mkdirs(path.join(dir, "inbox"), path.join(dir, "claims"), path.join(dir, "emitted"));
   writeJson0600(path.join(dir, "channel.json"), channel);
+  // channel.json is written before any index entry, so an index entry always points at a readable channel.
   if (channel.claude) {
     const index = path.join(channelRoot(profile), "claude-sessions", channel.claude.session_id);
     mkdirs(index);
     fs.writeFileSync(path.join(index, channel_id), "", { mode: 0o600 });
   }
+  if (channel.kind === "antigravity") addIndexEntry(antigravityIndexDir(profile, channel.antigravity?.conversation_id), channel_id);
+  sweepChannelRetentionThrottled(profile);
   return channel;
 }
 
@@ -115,7 +118,90 @@ export function channelClosed(profile: ProductProfile, channelId: string): boole
 export function closeChannel(profile: ProductProfile, channelId: string, reason = "closed"): void {
   const dir = channelDir(profile, channelId);
   if (!fs.existsSync(dir)) return;
+  // closed.json is the authority; pruning the index entries afterwards is best effort and never fails the close.
   writeJson0600(path.join(dir, "closed.json"), { reason, at: new Date().toISOString() });
+  pruneIndexEntries(profile, channelId, dir);
+}
+
+const INDEX_MARKER = ".index-v1";
+const unboundIndexDir = (profile: ProductProfile) => path.join(channelRoot(profile), "antigravity-unbound");
+const antigravityIndexDir = (profile: ProductProfile, conversationId: string | undefined) =>
+  conversationId === undefined ? unboundIndexDir(profile) : path.join(channelRoot(profile), "antigravity-conversations", uuid.parse(conversationId));
+
+function addIndexEntry(dir: string, id: string): void {
+  mkdirs(dir);
+  fs.writeFileSync(path.join(dir, id), "", { mode: 0o600 });
+}
+
+/** The conversation a channel is bound to (channel.json, else bind.json), or null. */
+function boundConversationOf(dir: string, channel?: Channel): string | null {
+  if (channel?.antigravity?.conversation_id) return channel.antigravity.conversation_id;
+  try { return String(JSON.parse(fs.readFileSync(path.join(dir, "bind.json"), "utf8")).conversation_id ?? "") || null; } catch { return null; }
+}
+
+function pruneIndexEntries(profile: ProductProfile, channelId: string, dir: string): void {
+  const root = channelRoot(profile);
+  const unlink = (...parts: string[]) => { try { fs.rmSync(path.join(root, ...parts), { force: true }); } catch { /* best effort */ } };
+  unlink("antigravity-unbound", channelId);
+  let channel: Channel | undefined;
+  try { channel = channelSchema.parse(JSON.parse(fs.readFileSync(path.join(dir, "channel.json"), "utf8"))); } catch { /* the id-only entries above are all we can name */ }
+  if (channel?.claude) unlink("claude-sessions", channel.claude.session_id, channelId);
+  const conv = boundConversationOf(dir, channel);
+  if (conv && conversationId(conv)) {
+    unlink("antigravity-conversations", conv, channelId);
+    unlink("cursor-conversations", conv, channelId);
+  }
+}
+
+const SWEEP_INTERVAL_MS = 10 * 60_000;
+const SETTLED_RETENTION_MS = 24 * 3_600_000;
+const UNKNOWN_RETENTION_MS = 7 * 24 * 3_600_000;
+const lastSweep = new Map<string, number>();
+
+/**
+ * Drops closed channels nobody can still read: empty inbox and every claim withdrawn, after 24 h; a channel that still holds an
+ * unknown or sending claim keeps its evidence for 7 days. Open channels are never touched. Best effort, at most once per interval per root.
+ */
+export function sweepChannelRetentionThrottled(profile: ProductProfile, now = Date.now()): void {
+  const root = channelRoot(profile);
+  if (now - (lastSweep.get(root) ?? 0) < SWEEP_INTERVAL_MS) return;
+  lastSweep.set(root, now);
+  try {
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !uuid.safeParse(entry.name).success) continue;
+      const dir = path.join(root, entry.name);
+      try {
+        const closedAt = fs.statSync(path.join(dir, "closed.json")).mtimeMs;
+        const age = now - closedAt;
+        if (age < SETTLED_RETENTION_MS || fs.readdirSync(path.join(dir, "inbox")).some(name => name.endsWith(".json"))) continue;
+        const claims = fs.existsSync(path.join(dir, "claims")) ? fs.readdirSync(path.join(dir, "claims")) : [];
+        const settled = claims.every(name => {
+          try { return JSON.parse(fs.readFileSync(path.join(dir, "claims", name), "utf8")).state === "withdrawn"; } catch { return false; }
+        });
+        if (!settled && age < UNKNOWN_RETENTION_MS) continue;
+        pruneIndexEntries(profile, entry.name, dir);
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch { /* not closed, or unreadable: leave it */ }
+    }
+  } catch { /* the root may not exist yet */ }
+}
+
+/**
+ * Index entries for channels created before 0.6.1's indexes: once per root, add antigravity entries for every open channel.
+ * Idempotent (entries are empty files), so two processes may run it at the same time.
+ */
+function ensureChannelIndexes(profile: ProductProfile): void {
+  const root = channelRoot(profile);
+  if (!fs.existsSync(root) || fs.existsSync(path.join(root, INDEX_MARKER))) return;
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !uuid.safeParse(entry.name).success || channelClosed(profile, entry.name)) continue;
+    let channel: Channel;
+    try { channel = readChannel(profile, entry.name); } catch { continue; }
+    if (channel.kind !== "antigravity") continue;
+    const conv = boundConversationOf(channelDir(profile, entry.name), channel);
+    addIndexEntry(conv ? antigravityIndexDir(profile, conv) : unboundIndexDir(profile), entry.name);
+  }
+  fs.writeFileSync(path.join(root, INDEX_MARKER), "", { mode: 0o600 });
 }
 
 /**
@@ -263,13 +349,18 @@ function sessionIndex(profile: ProductProfile, sessionId: string): string {
   return path.join(channelRoot(profile), "claude-sessions", uuid.parse(sessionId));
 }
 
-function openClaudeChannels(profile: ProductProfile, sessionId: string): Channel[] {
+/** channel.json never changes after it is written, so a caller that polls passes a cache and reads each file once. */
+function openClaudeChannels(profile: ProductProfile, sessionId: string, cache = new Map<string, Channel>()): Channel[] {
   const index = sessionIndex(profile, sessionId);
   if (!fs.existsSync(index)) return [];
-  return fs.readdirSync(index).filter(name => uuid.safeParse(name).success).flatMap(name => {
+  const names = fs.readdirSync(index).filter(name => uuid.safeParse(name).success);
+  for (const id of cache.keys()) if (!names.includes(id)) cache.delete(id);
+  return names.flatMap(name => {
+    if (channelClosed(profile, name)) { cache.delete(name); return []; }
     try {
-      const channel = readChannel(profile, name);
-      return channel.claude?.session_id === sessionId && !channelClosed(profile, name) ? [channel] : [];
+      const channel = cache.get(name) ?? readChannel(profile, name);
+      cache.set(name, channel);
+      return channel.claude?.session_id === sessionId ? [channel] : [];
     } catch (error) {
       if (error instanceof ChannelError && error.delivery_code === "CHANNEL_UNKNOWN") return [];
       throw error;
@@ -337,7 +428,8 @@ export async function runClaudeChannelWaiter(profile: ProductProfile, input: unk
     owner_check_ms?: number; identity_recheck_ms?: number; env?: NodeJS.ProcessEnv;
     runtime?: { exists: (pid: number) => boolean; identity: (pid: number) => string | undefined } } = {}): Promise<0 | 2> {
   const event = z.object({ session_id: z.uuid() }).loose().parse(input);
-  if (!openClaudeChannels(profile, event.session_id).length) return 0;
+  const cache = new Map<string, Channel>();
+  if (!openClaudeChannels(profile, event.session_id, cache).length) return 0;
   if (nonInteractiveClaude(options.env ?? process.env)) {
     // 待たずに1回だけ取る。無ければ0。本文は次のPostToolUse/Stop/SessionStartのhookで届く。
     const claimed = openClaudeChannels(profile, event.session_id).flatMap(channel => claimPending(profile, channel.channel_id, "claude_hook"))
@@ -357,7 +449,7 @@ export async function runClaudeChannelWaiter(profile: ProductProfile, input: unk
   let lastIdentityCheck: number | null = null;
   try {
     for (;;) {
-      const channels = openClaudeChannels(profile, event.session_id);
+      const channels = openClaudeChannels(profile, event.session_id, cache);
       if (!channels.length) return 0;
       if (Date.now() - lastParentCheck >= (options.owner_check_ms ?? 5_000)) {
         lastParentCheck = Date.now();
@@ -488,39 +580,57 @@ export function channelReceiveProcess(script: string, channelId: string, executa
 
 export type ChannelReceiveResult =
   | { outcome: "delivered"; channel_id: string; deliveries: { delivery_id: string; text: string }[] }
-  | { outcome: "timeout" | "closed"; channel_id: string };
+  | { outcome: "timeout" | "closed" | "reader_gone"; channel_id: string };
+
+function inboxHasText(profile: ProductProfile, channelId: string): boolean {
+  try { return fs.readdirSync(path.join(channelDir(profile, channelId), "inbox")).some(entry => entry.endsWith(".json")); } catch { return false; }
+}
 
 /**
  * 次に届いた本文を受け取って終わる。受け取った本文はこの時点でemittedになる（出力は呼び出し側が行う）。
  * hookが先に差し込んだ本文は飛ばして、その次を待つ。
+ * readerを渡すと、読み手が居なくなった時に待ちを直ちに終え、本文を取る前に読み手へ書けるか確かめる。居なければ本文を取らず
+ * （queuedのまま残る）、reader_goneで終わる。空の待ちの間は読み手へ書かない。
  */
 export async function receiveFromChannel(profile: ProductProfile, channelId: string,
-  options: { wait_ms?: number; poll_ms?: number; emit?: (result: ChannelReceiveResult) => Promise<void> | void } = {}): Promise<ChannelReceiveResult> {
+  options: { wait_ms?: number; poll_ms?: number; emit?: (result: ChannelReceiveResult) => Promise<void> | void;
+    reader?: { readonly gone: Promise<void>; probe(): Promise<boolean> } } = {}): Promise<ChannelReceiveResult> {
   // The background receiver prints the text itself; there is no native input port to admit it through.
   if (profile.delivery_admission) throw new DeliveryAdmissionError("DELIVERY_ADMISSION_UNSUPPORTED", "The channel input execution port is not connected");
   readChannel(profile, channelId);
   const deadline = Date.now() + (options.wait_ms ?? 86_400_000);
   const emit = options.emit ?? (() => undefined);
-  for (;;) {
-    if (channelClosed(profile, channelId)) {
-      const result: ChannelReceiveResult = { outcome: "closed", channel_id: channelId };
-      await emit(result);
-      return result;
+  const reader = options.reader;
+  const waiting = new AbortController();
+  let gone = false;
+  void reader?.gone.then(() => { gone = true; waiting.abort(); });
+  const readerGone = (): ChannelReceiveResult => ({ outcome: "reader_gone", channel_id: channelId });
+  try {
+    for (;;) {
+      if (gone) return readerGone();
+      const closed = channelClosed(profile, channelId);
+      // Only when there is something to hand over: a closed channel or queued text. Nothing is claimed before the reader is confirmed.
+      if (reader && (closed || inboxHasText(profile, channelId)) && !(await reader.probe())) return readerGone();
+      if (closed) {
+        const result: ChannelReceiveResult = { outcome: "closed", channel_id: channelId };
+        await emit(result);
+        return result;
+      }
+      const claimed = claimPending(profile, channelId, "receiver");
+      if (claimed.length) {
+        const result: ChannelReceiveResult = { outcome: "delivered", channel_id: channelId,
+          deliveries: claimed.map(entry => ({ delivery_id: entry.item.delivery_id, text: entry.item.text })) };
+        await emitClaimed(claimed, "receiver", () => emit(result));
+        return result;
+      }
+      if (Date.now() >= deadline) {
+        const result: ChannelReceiveResult = { outcome: "timeout", channel_id: channelId };
+        await emit(result);
+        return result;
+      }
+      await delay(options.poll_ms ?? 250, undefined, { signal: waiting.signal }).catch(() => undefined);
     }
-    const claimed = claimPending(profile, channelId, "receiver");
-    if (claimed.length) {
-      const result: ChannelReceiveResult = { outcome: "delivered", channel_id: channelId,
-        deliveries: claimed.map(entry => ({ delivery_id: entry.item.delivery_id, text: entry.item.text })) };
-      await emitClaimed(claimed, "receiver", () => emit(result));
-      return result;
-    }
-    if (Date.now() >= deadline) {
-      const result: ChannelReceiveResult = { outcome: "timeout", channel_id: channelId };
-      await emit(result);
-      return result;
-    }
-    await delay(options.poll_ms ?? 250);
-  }
+  } finally { waiting.abort(); }
 }
 
 // ---- Antigravity ----
@@ -534,19 +644,26 @@ export function bindAntigravityChannel(
   requestId: string | null = null,
 ): string | null {
   const conv = uuid.parse(conversationId);
-  const root = channelRoot(profile);
-  if (!fs.existsSync(root)) return null;
+  if (!fs.existsSync(channelRoot(profile))) return null;
+  ensureChannelIndexes(profile);
+  const unbound = unboundIndexDir(profile);
+  const dropUnbound = (id: string) => { try { fs.rmSync(path.join(unbound, id), { force: true }); } catch { /* best effort */ } };
   const candidates: { channel_id: string; dir: string; created_at: string }[] = [];
-  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !uuid.safeParse(entry.name).success) continue;
-    if (channelClosed(profile, entry.name)) continue;
+  for (const name of fs.existsSync(unbound) ? fs.readdirSync(unbound) : []) {
+    if (!uuid.safeParse(name).success) continue;
+    const dir = channelDir(profile, name);
     let channel: Channel;
-    try { channel = readChannel(profile, entry.name); } catch { continue; }
-    if (channel.kind !== "antigravity" || channel.antigravity?.conversation_id) continue;
-    const dir = channelDir(profile, entry.name);
-    if (fs.existsSync(path.join(dir, "bind.json"))) continue;
+    try { channel = readChannel(profile, name); } catch { dropUnbound(name); continue; }
+    if (channelClosed(profile, name) || channel.kind !== "antigravity" || channel.antigravity?.conversation_id) { dropUnbound(name); continue; }
+    const bound = boundConversationOf(dir, channel);
+    if (bound) {
+      // A crash between bind.json and the conversation index left this entry: finish the move.
+      addIndexEntry(antigravityIndexDir(profile, bound), name);
+      dropUnbound(name);
+      continue;
+    }
     if (channel.antigravity?.tool_name === toolName && channel.antigravity?.args_digest === argsDigest) {
-      candidates.push({ channel_id: entry.name, dir, created_at: channel.created_at });
+      candidates.push({ channel_id: name, dir, created_at: channel.created_at });
     }
   }
   candidates.sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0));
@@ -557,9 +674,12 @@ export function bindAntigravityChannel(
         JSON.stringify({ conversation_id: conv, request_id: requestId, at: new Date().toISOString() }, null, 2) + "\n",
         { flag: "wx", mode: 0o600 },
       );
+      // bind.json is the authority; the conversation entry goes in before the unbound entry leaves.
+      addIndexEntry(antigravityIndexDir(profile, conv), candidate.channel_id);
+      dropUnbound(candidate.channel_id);
       return candidate.channel_id;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") { dropUnbound(candidate.channel_id); continue; }
       throw error;
     }
   }
@@ -582,16 +702,18 @@ function antigravityChannelConversationId(profile: ProductProfile, channel: Chan
  * 本文はhookの出力で会話へ渡るので、出力の書き込み失敗までは見えない（出力前に確定する）。
  */
 export async function takeAntigravityChannelTexts(profile: ProductProfile, conversationId: string): Promise<string[]> {
-  const root = channelRoot(profile);
-  if (!fs.existsSync(root)) return [];
+  if (!fs.existsSync(channelRoot(profile))) return [];
+  ensureChannelIndexes(profile);
+  const index = antigravityIndexDir(profile, conversationId);
   const claimed: Claimed[] = [];
-  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !uuid.safeParse(entry.name).success || channelClosed(profile, entry.name)) continue;
+  for (const name of fs.existsSync(index) ? fs.readdirSync(index) : []) {
+    if (!uuid.safeParse(name).success || channelClosed(profile, name)) continue;
     let channel: Channel;
-    try { channel = readChannel(profile, entry.name); } catch { continue; }
+    try { channel = readChannel(profile, name); } catch { continue; }
     if (channel.kind !== "antigravity" || antigravityChannelConversationId(profile, channel) !== conversationId) continue;
     claimed.push(...claimPending(profile, channel.channel_id, "antigravity_hook"));
   }
+  sweepChannelRetentionThrottled(profile);
   if (!claimed.length) return [];
   // Arrival order across every open channel of the conversation, then one admission for the whole batch.
   claimed.sort((left, right) => left.item.at < right.item.at ? -1 : left.item.at > right.item.at ? 1 : 0);
@@ -617,7 +739,8 @@ async function wakeIdleAntigravityChannel(profile: ProductProfile, channel: Chan
   if (!conv || antigravityConversationActive(antigravityHookRoot(profile), conv)) return;
   try {
     // A refused wake never starts agy; the admitted queued text stays in the inbox for the next PreInvocation.
-    await withDeliveryEffect(profile, { vendor: "antigravity", stage: "wake", delivery_ids: [deliveryId],
-      endpoint: { kind: "antigravity", channel_id: channel.channel_id }, native_context: { conversation_id: conv } }, () => wakeAntigravityConversation(conv));
+    await wakeAntigravityOnce(antigravityHookRoot(profile), conv, id => wakeAntigravityConversation(id),
+      action => withDeliveryEffect(profile, { vendor: "antigravity", stage: "wake", delivery_ids: [deliveryId],
+        endpoint: { kind: "antigravity", channel_id: channel.channel_id }, native_context: { conversation_id: conv } }, action));
   } catch { /* 本文は受信箱に残る */ }
 }

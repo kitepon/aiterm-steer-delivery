@@ -4,7 +4,7 @@
 import * as fs from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
@@ -12,6 +12,7 @@ import { withoutBom, writeJson0600 } from "./files.js";
 import { withDeliveryEffect } from "./delivery-effect.js";
 import { AntigravityDeliveryError } from "./errors.js";
 import { antigravityHookRoot, type ProductProfile } from "./profile.js";
+import { processExists, processIsRunning, readProcessIdentities } from "./process.js";
 import { commandNamesFile } from "./hook-setup.js";
 
 const deliveryIdSchema = z.uuid();
@@ -176,6 +177,73 @@ export function sweepAntigravityPending(hookRoot: string, now: number = Date.now
   return removed;
 }
 
+// One-shot indexes: pending/<id> (unbound) and conversations/<conv>/<id> (bound, not yet emitted/failed). The delivery directory stays
+// authoritative; an entry is unlinked as soon as its delivery binds, is emitted or fails (the Cursor receiver does the same).
+const pendingIndexDir = (hookRoot: string) => path.join(hookRoot, "pending");
+const conversationIndexDir = (hookRoot: string, conversationId: string) => path.join(hookRoot, "conversations", conversationIdSchema.parse(conversationId));
+function indexAdd(dir: string, id: string): void {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, id), "", { mode: 0o600 });
+}
+function indexDrop(dir: string, id: string): void { try { fs.rmSync(path.join(dir, id), { force: true }); } catch { /* best effort */ } }
+function listIndex(dir: string): string[] {
+  try { return fs.readdirSync(dir).filter(name => deliveryIdSchema.safeParse(name).success); } catch { return []; }
+}
+
+/** Once per hook root: index the deliveries created before the indexes existed. Idempotent, so concurrent hooks may both run it. */
+function ensureHookIndexes(hookRoot: string): void {
+  const marker = path.join(hookRoot, ".index-v1");
+  const deliveriesRoot = path.join(hookRoot, "deliveries");
+  if (!fs.existsSync(deliveriesRoot) || fs.existsSync(marker)) return;
+  for (const entry of fs.readdirSync(deliveriesRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !deliveryIdSchema.safeParse(entry.name).success) continue;
+    const dir = path.join(deliveriesRoot, entry.name);
+    if (["emitted.json", "failed.json"].some(name => fs.existsSync(path.join(dir, name)))) continue;
+    const conv = boundConversation(dir);
+    if (conv) indexAdd(conversationIndexDir(hookRoot, conv), entry.name);
+    else if (fs.existsSync(path.join(dir, "pending.json")) && !fs.existsSync(path.join(dir, "bind.json"))) indexAdd(pendingIndexDir(hookRoot), entry.name);
+  }
+  fs.writeFileSync(marker, "", { mode: 0o600 });
+}
+
+const SETTLED_RETENTION_MS = 24 * 3_600_000;
+const UNKNOWN_RETENTION_MS = 7 * 24 * 3_600_000;
+const SWEEP_INTERVAL_MS = 10 * 60_000;
+const lastSweep = new Map<string, number>();
+
+/**
+ * Removes settled one-shot deliveries: emitted, or failed with outcome_unknown=false, after 24 h. A failure whose outcome is unknown
+ * keeps its evidence for 7 days. Also drops unbound pending deliveries past 24 h. At most once per interval per root; best effort.
+ */
+export function sweepAntigravityRetentionThrottled(hookRoot: string, now: number = Date.now()): void {
+  if (now - (lastSweep.get(hookRoot) ?? 0) < SWEEP_INTERVAL_MS) return;
+  lastSweep.set(hookRoot, now);
+  try { sweepAntigravityPending(hookRoot, now); } catch { /* best effort */ }
+  const deliveriesRoot = path.join(hookRoot, "deliveries");
+  let entries: fs.Dirent[];
+  try { entries = fs.readdirSync(deliveriesRoot, { withFileTypes: true }); } catch { return; }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !deliveryIdSchema.safeParse(entry.name).success) continue;
+    const dir = path.join(deliveriesRoot, entry.name);
+    try {
+      let settledAt: number | null = null;
+      let retention = SETTLED_RETENTION_MS;
+      if (fs.existsSync(path.join(dir, "emitted.json"))) settledAt = fs.statSync(path.join(dir, "emitted.json")).mtimeMs;
+      else if (fs.existsSync(path.join(dir, "failed.json"))) {
+        settledAt = fs.statSync(path.join(dir, "failed.json")).mtimeMs;
+        let known = false;
+        try { known = JSON.parse(fs.readFileSync(path.join(dir, "failed.json"), "utf8")).outcome_unknown === false; } catch { /* unreadable: keep as unknown */ }
+        if (!known) retention = UNKNOWN_RETENTION_MS;
+      }
+      if (settledAt === null || now - settledAt < retention) continue;
+      const conv = boundConversation(dir);
+      if (conv) indexDrop(conversationIndexDir(hookRoot, conv), entry.name);
+      indexDrop(pendingIndexDir(hookRoot), entry.name);
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch { /* leave it for the next pass */ }
+  }
+}
+
 function deliveryDir(hookRoot: string, deliveryId: string): string {
   return path.join(hookRoot, "deliveries", deliveryIdSchema.parse(deliveryId));
 }
@@ -191,6 +259,7 @@ export function prepareAntigravityDelivery(
   const now = new Date().toISOString();
   if (parent.conversation_id) {
     writeJson0600(path.join(dir, "bind.json"), { conversation_id: parent.conversation_id, created_at: now });
+    indexAdd(conversationIndexDir(parent.hook_root, parent.conversation_id), deliveryId);
   } else if (correlation) {
     writeJson0600(path.join(dir, "pending.json"), {
       delivery_id: deliveryId,
@@ -198,8 +267,9 @@ export function prepareAntigravityDelivery(
       args_digest: antigravityCallDigest(correlation.tool_name, correlation.args),
       created_at: now,
     });
+    indexAdd(pendingIndexDir(parent.hook_root), deliveryId);
   }
-  try { sweepAntigravityPending(parent.hook_root); } catch { /* 掃除の失敗で依頼を止めない */ }
+  sweepAntigravityRetentionThrottled(parent.hook_root);
 }
 
 // shortcut: a turn that crashes without its Stop hook looks busy for this long, so a wake is delayed; upgrade if Antigravity gains a turn-state API.
@@ -210,14 +280,72 @@ function activeFile(hookRoot: string, conversationId: string): string {
   return path.join(hookRoot, "active", `${conversationIdSchema.parse(conversationId)}.json`);
 }
 
+function wakingFile(hookRoot: string, conversationId: string): string {
+  return path.join(hookRoot, "waking", `${conversationIdSchema.parse(conversationId)}.json`);
+}
+
+// The woken agy has reached a hook (or the turn ended), so the wake is over and the next sleeping moment may wake again.
 function markActive(hookRoot: string, conversationId: string): void {
   const file = activeFile(hookRoot, conversationId);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.writeFileSync(file, JSON.stringify({ at: new Date().toISOString() }) + "\n", { mode: 0o600 });
+  fs.rmSync(wakingFile(hookRoot, conversationId), { force: true });
 }
 
 function clearActive(hookRoot: string, conversationId: string): void {
   fs.rmSync(activeFile(hookRoot, conversationId), { force: true });
+  fs.rmSync(wakingFile(hookRoot, conversationId), { force: true });
+}
+
+type WakeResult = number | void;
+
+function ownerAlive(owner: { pid?: unknown; started_identity?: unknown }): boolean {
+  if (typeof owner.pid !== "number") return false;
+  return typeof owner.started_identity === "string" ? processIsRunning(owner.pid, owner.started_identity) : processExists(owner.pid);
+}
+
+/** Creates waking/<conv>.json with its content already in place (link, not create-then-write). Returns false while a live waker owns it. */
+function acquireWaking(file: string): boolean {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const self = readProcessIdentities([process.pid])[0]?.started_identity ?? null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    fs.writeFileSync(temporary, JSON.stringify({ state: "spawning", pid: process.pid, started_identity: self }) + "\n", { flag: "wx", mode: 0o600 });
+    try { fs.linkSync(temporary, file); return true; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+    finally { fs.rmSync(temporary, { force: true }); }
+    let owner: { pid?: unknown; started_identity?: unknown } = {};
+    try { owner = JSON.parse(fs.readFileSync(file, "utf8")); } catch { /* corrupt or just removed: treated as dead */ }
+    if (ownerAlive(owner)) return false;
+    // Reclaim a dead owner by rename, so two reclaimers cannot remove a lock the other has just created.
+    const stale = `${file}.${randomUUID()}.stale`;
+    try { fs.renameSync(file, stale); fs.rmSync(stale, { force: true }); } catch { /* someone else reclaimed it */ }
+  }
+  return false;
+}
+
+/**
+ * Wakes a conversation through the one live waker allowed per conversation. The lock is taken before admission and before agy starts,
+ * so a burst of sends spawns one agy and asks admission once; the others coalesce (no admission, no spawn). Returns false when coalesced.
+ * The lock names the spawned agy afterwards and is cleared by the first hook the woken agy runs; a dead owner is reclaimed.
+ */
+export async function wakeAntigravityOnce(hookRoot: string, conversationId: string, wake: (conversationId: string) => Promise<WakeResult>,
+  admit: (action: () => Promise<WakeResult>) => Promise<WakeResult> = action => action()): Promise<boolean> {
+  const file = wakingFile(hookRoot, conversationId);
+  if (!acquireWaking(file)) return false;
+  try {
+    const pid = await admit(() => wake(conversationId));
+    if (typeof pid === "number") {
+      const identity = readProcessIdentities([pid])[0]?.started_identity;
+      // agy that already exited has nothing left to wait for.
+      if (identity) writeJson0600(file, { state: "spawned", pid, started_identity: identity });
+      else fs.rmSync(file, { force: true });
+    }
+  } catch (error) {
+    fs.rmSync(file, { force: true });
+    throw error;
+  }
+  return true;
 }
 
 /** 会話がturnの途中か。PostToolUse・PreInvocationが印を付け、Stopが外す。 */
@@ -244,14 +372,14 @@ export function resolveAntigravityCli(options: { command?: string; home?: string
  * 眠っている会話を `agy --conversation <id> -p` で起こす。起動した所までを見て、turnの終わりは待たない
  * （起きた最初のPreInvocation hookが回答を差し込む）。起動前の欠測は outcome_unknown=false、起動後は自動再送しない。
  */
-export async function wakeAntigravityConversation(conversationId: string, options: { command?: string; env?: NodeJS.ProcessEnv } = {}): Promise<void> {
+export async function wakeAntigravityConversation(conversationId: string, options: { command?: string; env?: NodeJS.ProcessEnv } = {}): Promise<number | undefined> {
   const conv = conversationIdSchema.parse(conversationId);
-  await new Promise<void>((resolve, reject) => {
+  return new Promise<number | undefined>((resolve, reject) => {
     const child = spawn(options.command ?? resolveAntigravityCli(), ["--conversation", conv, "-p", WAKE_TEXT], {
       stdio: "ignore", windowsHide: true, detached: true, env: options.env ?? process.env,
     });
     child.once("error", error => reject(new AntigravityDeliveryError("ANTIGRAVITY_CLI_UNAVAILABLE", `Cannot start agy (${error.message})`, false)));
-    child.once("spawn", () => { child.unref(); resolve(); });
+    child.once("spawn", () => { child.unref(); resolve(child.pid); });
   });
 }
 
@@ -266,7 +394,7 @@ export async function submitAntigravityParentAnswer(
   text: string,
   timeoutMs = 86_400_000,
   profile?: ProductProfile,
-  options: { wake?: (conversationId: string) => Promise<void>; pollMs?: number } = {},
+  options: { wake?: (conversationId: string) => Promise<WakeResult>; pollMs?: number } = {},
 ): Promise<{ queued_submission_id: null }> {
   parent = antigravityParentSchema.parse(parent);
   const id = deliveryIdSchema.parse(deliveryId);
@@ -298,9 +426,10 @@ export async function submitAntigravityParentAnswer(
       if (conv && !antigravityConversationActive(parent.hook_root, conv)) {
         woken = true;
         try {
-          if (profile) await withDeliveryEffect(profile, { vendor: "antigravity", stage: "wake", delivery_ids: [id], endpoint: parent,
-            native_context: { conversation_id: conv } }, () => wake(conv));
-          else await wake(conv);
+          await wakeAntigravityOnce(parent.hook_root, conv, wake, profile
+            ? action => withDeliveryEffect(profile, { vendor: "antigravity", stage: "wake", delivery_ids: [id], endpoint: parent,
+              native_context: { conversation_id: conv } }, action)
+            : undefined);
         } catch (error) {
           if ((error as { outcome_unknown?: unknown } | null)?.outcome_unknown !== false) throw error;
           // Refused or not started: nothing reached the conversation. Fence the stored answer so a later PreInvocation cannot deliver it.
@@ -335,12 +464,21 @@ function fenceAnswer(dir: string, deliveryId: string, error: unknown): "fenced" 
 function bindMatchingDelivery(hookRoot: string, conversationId: string, toolName: string, argsDigest: string, requestId: string | null): string | null {
   const deliveriesRoot = path.join(hookRoot, "deliveries");
   if (!fs.existsSync(deliveriesRoot)) return null;
+  ensureHookIndexes(hookRoot);
+  const pendingIndex = pendingIndexDir(hookRoot);
   const candidates: { deliveryId: string; dir: string; created_at: string }[] = [];
-  for (const entry of fs.readdirSync(deliveriesRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !deliveryIdSchema.safeParse(entry.name).success) continue;
+  for (const id of listIndex(pendingIndex)) {
+    const entry = { name: id };
     const dir = path.join(deliveriesRoot, entry.name);
     const pendingFile = path.join(dir, "pending.json");
-    if (!fs.existsSync(pendingFile) || fs.existsSync(path.join(dir, "bind.json"))) continue;
+    if (!fs.existsSync(pendingFile)) { indexDrop(pendingIndex, id); continue; }
+    const bound = boundConversation(dir);
+    if (bound) { // a crash between bind.json and the conversation index: finish the move
+      indexAdd(conversationIndexDir(hookRoot, bound), id);
+      indexDrop(pendingIndex, id);
+      continue;
+    }
+    if (fs.existsSync(path.join(dir, "bind.json"))) continue;
     try {
       const pending = z.object({
         delivery_id: deliveryIdSchema,
@@ -361,9 +499,11 @@ function bindMatchingDelivery(hookRoot: string, conversationId: string, toolName
         JSON.stringify({ conversation_id: conversationId, request_id: requestId, created_at: new Date().toISOString() }, null, 2) + "\n",
         { flag: "wx", mode: 0o600 },
       );
+      indexAdd(conversationIndexDir(hookRoot, conversationId), candidate.deliveryId);
+      indexDrop(pendingIndex, candidate.deliveryId);
       return candidate.deliveryId;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") { indexDrop(pendingIndex, candidate.deliveryId); continue; }
       throw error;
     }
   }
@@ -374,11 +514,14 @@ function bindMatchingDelivery(hookRoot: string, conversationId: string, toolName
 async function takeBoundAnswers(profile: ProductProfile, hookRoot: string, conversationId: string): Promise<string[]> {
   const deliveriesRoot = path.join(hookRoot, "deliveries");
   if (!fs.existsSync(deliveriesRoot)) return [];
+  ensureHookIndexes(hookRoot);
+  const convIndex = conversationIndexDir(hookRoot, conversationId);
   const ready: { deliveryId: string; dir: string; text: string; at: string }[] = [];
-  for (const entry of fs.readdirSync(deliveriesRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !deliveryIdSchema.safeParse(entry.name).success) continue;
+  for (const id of listIndex(convIndex)) {
+    const entry = { name: id };
     const dir = path.join(deliveriesRoot, entry.name);
-    if (!fs.existsSync(path.join(dir, "answer.json")) || ["claim.json", "emitted.json", "failed.json"].some(name => fs.existsSync(path.join(dir, name)))) continue;
+    if (!fs.existsSync(dir) || ["emitted.json", "failed.json"].some(name => fs.existsSync(path.join(dir, name)))) { indexDrop(convIndex, id); continue; }
+    if (!fs.existsSync(path.join(dir, "answer.json")) || fs.existsSync(path.join(dir, "claim.json"))) continue;
     try {
       const bound = z.object({ conversation_id: conversationIdSchema, created_at: z.string() }).loose().parse(JSON.parse(fs.readFileSync(path.join(dir, "bind.json"), "utf8")));
       if (bound.conversation_id !== conversationId) continue;
@@ -404,6 +547,7 @@ async function takeBoundAnswers(profile: ProductProfile, hookRoot: string, conve
         native_context: { conversation_id: conversationId },
       }, () => undefined);
       writeJson0600(path.join(item.dir, "emitted.json"), { delivery_id: item.deliveryId, conversation_id: conversationId, by: "antigravity_hook", at: new Date().toISOString() });
+      indexDrop(convIndex, item.deliveryId);
       texts.push(item.text);
     } catch (error) {
       const deliveryCode = (error as { delivery_code?: unknown } | null)?.delivery_code;
@@ -414,8 +558,10 @@ async function takeBoundAnswers(profile: ProductProfile, hookRoot: string, conve
         outcome_unknown: (error as { outcome_unknown?: unknown } | null)?.outcome_unknown === false ? false : true,
         at: new Date().toISOString(),
       });
+      indexDrop(convIndex, item.deliveryId);
     } finally { fs.rmSync(claimFile, { force: true }); }
   }
+  sweepAntigravityRetentionThrottled(hookRoot);
   return texts;
 }
 
