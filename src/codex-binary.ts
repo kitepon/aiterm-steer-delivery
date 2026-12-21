@@ -120,16 +120,48 @@ export const CODEX_DESKTOP_APP_REQUIREMENT = `=identifier "com.openai.codex" and
 export const CODEX_DESKTOP_BINARY_REQUIREMENT = `=${DEVELOPER_ID_CHAIN}`;
 
 type DesktopRun = (file: string, args: string[]) => { status: number | null; stdout?: string | null };
+
+/** The file system facts the install-location check reads (injected in tests). */
+export interface InstallTrustFs {
+  realpath(file: string): string;
+  stat(file: string): { uid: number; gid: number; mode: number };
+  uid: number;
+}
+const hostTrustFs: InstallTrustFs = { realpath: file => fs.realpathSync(file), stat: file => fs.statSync(file), uid: process.getuid?.() ?? -1 };
+const MACOS_ADMIN_GID = 80;
+
+/**
+ * Whether only root or the current user can have put `file` where it is: its real path and every ancestor up to `/` is owned by root or
+ * this user, is not world-writable, and is not group-writable (except root:admin, the mode of /Applications). A validly signed copy that
+ * another user placed in /Users/Shared or their own directory fails here, so it cannot be swapped in after setup or crowd out the official app.
+ */
+export function trustedInstallLocation(file: string, trust: InstallTrustFs = hostTrustFs): boolean {
+  try {
+    let current = trust.realpath(file);
+    for (;;) {
+      const { uid, gid, mode } = trust.stat(current);
+      if (uid !== 0 && uid !== trust.uid) return false;
+      if ((mode & 0o002) !== 0) return false;
+      if ((mode & 0o020) !== 0 && !(uid === 0 && gid === MACOS_ADMIN_GID)) return false;
+      const parent = path.dirname(current);
+      if (parent === current) return true;
+      current = parent;
+    }
+  } catch { return false; }
+}
 const runDesktopTool: DesktopRun = (file, args) => spawnSync(file, args, { encoding: "utf8", timeout: 10_000, windowsHide: true });
 
 /** macOSの公式Codex Desktopが同梱するCLI。OpenAIの署名（app と同梱CLIの両方）を、数える前・実行する前に確かめ、版を確かめる。 */
-export function findDesktopBinary(run: DesktopRun = runDesktopTool, versionOf: (binary: string) => string = binary => command(binary, ["--version"])): string {
+export function findDesktopBinary(run: DesktopRun = runDesktopTool, versionOf: (binary: string) => string = binary => command(binary, ["--version"]),
+  trusted: (file: string) => boolean = file => trustedInstallLocation(file)): string {
   const search = run("/usr/bin/mdfind", ["kMDItemCFBundleIdentifier == 'com.openai.codex'"]);
   const candidates = [...new Set(["/Applications/Codex.app", "/Applications/ChatGPT.app", ...(search.status === 0 ? (search.stdout ?? "").trim().split("\n") : [])])];
   const signed = (file: string, requirement: string) => run("/usr/bin/codesign", ["--verify", "--strict", "-R", requirement, file]).status === 0;
   const found = candidates.flatMap(app => {
     const binary = app ? desktopBundledCodex(app) : null;
     if (!binary) return [];
+    // Before anything is run or counted: a copy in a directory another user can write is not a candidate.
+    if (!trusted(app) || !trusted(binary)) return [];
     const result = run("/usr/libexec/PlistBuddy", ["-c", "Print:CFBundleIdentifier", path.join(app, "Contents", "Info.plist")]);
     if (result.status !== 0 || (result.stdout ?? "").trim() !== "com.openai.codex") return [];
     // A bundle not signed by OpenAI is neither counted nor run, so it cannot hide or replace the official one.
@@ -223,19 +255,29 @@ export function findSteerBinary(desktop: DesktopBinaryFinder = platformDesktopFi
   }
 }
 
+/** A saved macOS app binary is checked again at every use: setup verified it once, but it can be replaced afterwards. */
+function savedBinaryUsable(binary: string, platform: NodeJS.Platform, verify: (binary: string) => boolean): boolean {
+  return platform !== "darwin" || !/\.app\//.test(binary) || verify(binary);
+}
+function verifySavedDesktopBinary(binary: string): boolean {
+  return trustedInstallLocation(binary)
+    && runDesktopTool("/usr/bin/codesign", ["--verify", "--strict", "-R", CODEX_DESKTOP_BINARY_REQUIREMENT, binary]).status === 0;
+}
+
 export async function currentCodexDesktopBinary(
   profile: ProductProfile,
   config: CodexHookConfig,
-  options: { directory?: string; find?: DesktopBinaryFinder; exists?: (file: string) => boolean } = {},
+  options: { directory?: string; find?: DesktopBinaryFinder; exists?: (file: string) => boolean;
+    platform?: NodeJS.Platform; verifySaved?: (binary: string) => boolean } = {},
 ): Promise<string> {
   const exists = options.exists ?? fs.existsSync;
-  if (exists(config.binary)) return config.binary;
+  if (exists(config.binary) && savedBinaryUsable(config.binary, options.platform ?? process.platform, options.verifySaved ?? verifySavedDesktopBinary)) return config.binary;
   let binary: string;
   try {
     binary = (options.find ?? (() => findSteerBinary()))();
   } catch (error) {
     throw new CodexDeliveryError("CODEX_DESKTOP_BINARY_MOVED",
-      `${config.binary} disappeared after a Codex Desktop update and the new location cannot be identified (${error instanceof Error ? error.message : String(error)}).` +
+      `${config.binary} is gone or no longer passes the Codex Desktop checks (moved by an update, or replaced), and a new official location cannot be identified (${error instanceof Error ? error.message : String(error)}).` +
       `Start Codex Desktop, then run ${profile.codex_steer_command}`);
   }
   writeHookJson(path.join(options.directory ?? codexHookDirectory(profile), "config.json"), { ...config, binary });

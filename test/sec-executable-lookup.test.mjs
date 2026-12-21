@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, delimiter } from 'node:path';
-import { liveNodeExecutable, resolveAntigravityCli, wakeAntigravityConversation, resolveCodexExecutable, findDesktopBinary } from '../dist/index.js';
+import { currentCodexDesktopBinary, liveNodeExecutable, resolveAntigravityCli, wakeAntigravityConversation, resolveCodexExecutable, findDesktopBinary } from '../dist/index.js';
 import { resolveAbsoluteOnPath } from '../dist/executable-path.js';
-import { CODEX_DESKTOP_APP_REQUIREMENT, CODEX_DESKTOP_BINARY_REQUIREMENT } from '../dist/codex-binary.js';
+import { trustedInstallLocation, CODEX_DESKTOP_APP_REQUIREMENT, CODEX_DESKTOP_BINARY_REQUIREMENT } from '../dist/codex-binary.js';
 
 const EXE = process.platform === 'win32' ? '.exe' : ''; // Windows only runs files with an executable extension
 // Leave the directory first: Windows cannot delete the current directory (EBUSY), and t.after hooks may run in either order.
@@ -67,6 +67,7 @@ test('SEC-267: codex is found only in absolute PATH directories', t => {
 });
 
 // ---- SEC-268 ----
+const trustAll = () => true;
 function desktop(t, apps) {
   const root = fresh(t), paths = {};
   for (const name of apps) { const app = join(root, name + '.app'); plant(join(app, 'Contents', 'Resources'), 'codex'); paths[name] = app; }
@@ -98,20 +99,20 @@ test('SEC-268: the signer requirement pins OpenAI team 2DC432GLL2 on the Develop
 
 test('SEC-268: an OpenAI-signed bundle is found and used', t => {
   const { paths, list } = desktop(t, ['official']), calls = [], ran = [];
-  const binary = findDesktopBinary(fakeRun(list, [paths.official], calls), file => { ran.push(file); return 'codex-cli 0.200.0'; });
+  const binary = findDesktopBinary(fakeRun(list, [paths.official], calls), file => { ran.push(file); return 'codex-cli 0.200.0'; }, trustAll);
   assert.equal(binary, join(paths.official, 'Contents', 'Resources', 'codex'));
   assert.deepEqual(ran, [binary]);
 });
 
 test('SEC-268: a bundle not signed by OpenAI alone is rejected and never run', t => {
   const { list } = desktop(t, ['selfsigned']), ran = [];
-  assert.throws(() => findDesktopBinary(fakeRun(list, [], []), file => { ran.push(file); return 'codex-cli 0.200.0'; }), error => error.code === 'codex_desktop_not_identified');
+  assert.throws(() => findDesktopBinary(fakeRun(list, [], []), file => { ran.push(file); return 'codex-cli 0.200.0'; }, trustAll), error => error.code === 'codex_desktop_not_identified');
   assert.deepEqual(ran, []);
 });
 
 test('SEC-268: a self-signed bundle beside the official one is ignored and the official one is still chosen', t => {
   const { paths, list } = desktop(t, ['selfsigned', 'official']), ran = [];
-  const binary = findDesktopBinary(fakeRun(list, [paths.official], []), file => { ran.push(file); return 'codex-cli 0.200.0'; });
+  const binary = findDesktopBinary(fakeRun(list, [paths.official], []), file => { ran.push(file); return 'codex-cli 0.200.0'; }, trustAll);
   assert.equal(binary, join(paths.official, 'Contents', 'Resources', 'codex'));
   assert.deepEqual(ran, [binary]);
 });
@@ -120,5 +121,87 @@ test('SEC-268: a bundle whose app is signed but whose bundled CLI is not is reje
   const { paths, list } = desktop(t, ['mixed']);
   const run = fakeRun(list, [paths.mixed], []);
   const partial = (file, args) => file === '/usr/bin/codesign' && !args[4].endsWith('.app') ? { status: 3 } : run(file, args);
-  assert.throws(() => findDesktopBinary(partial, () => 'codex-cli 0.200.0'), error => error.code === 'codex_desktop_not_identified');
+  assert.throws(() => findDesktopBinary(partial, () => 'codex-cli 0.200.0', trustAll), error => error.code === 'codex_desktop_not_identified');
+});
+
+// ---- SEC-268: who can write the install location ----
+const SELF = 501;
+// Modes seen on macOS: / 0755 0:0, /Applications 0775 0:80, ChatGPT.app 0755 501:80, /Users/Shared 1777 0:0.
+const modes = (root, overrides = {}) => ({
+  realpath: file => file,
+  uid: SELF,
+  stat: raw => {
+    const file = raw.replace(/\\/g, '/'), base = root.replace(/\\/g, '/'); // separator agnostic (Windows CI)
+    if (!file.startsWith(base)) return { uid: 0, gid: 0, mode: 0o40755 };
+    for (const [prefix, stat] of Object.entries(overrides)) if (file.startsWith(base + '/' + prefix)) return stat;
+    if (file === base + '/Applications') return { uid: 0, gid: 80, mode: 0o40775 };
+    return { uid: SELF, gid: 80, mode: 0o40755 };
+  },
+});
+
+test('SEC-268: the install-location check accepts root/self-owned, non-writable chains and /Applications at 0775 root:admin', () => {
+  const fake = modes('/r');
+  assert.equal(trustedInstallLocation('/r/Applications/ChatGPT.app/Contents/Resources/codex', fake), true);
+});
+
+test('SEC-268: the install-location check rejects world-writable, other-user-owned and group-writable ancestors', () => {
+  const root = '/r', file = '/r/Users/Shared/X.app/Contents/Resources/codex';
+  assert.equal(trustedInstallLocation(file, modes(root, { 'Users/Shared': { uid: 0, gid: 0, mode: 0o41777 } })), false, 'world-writable /Users/Shared');
+  assert.equal(trustedInstallLocation(file, modes(root, { 'Users/Shared': { uid: 502, gid: 20, mode: 0o40755 } })), false, 'another user');
+  assert.equal(trustedInstallLocation(file, modes(root, { 'Users/Shared': { uid: SELF, gid: 20, mode: 0o40775 } })), false, 'group-writable, not root:admin');
+  assert.equal(trustedInstallLocation(file, { ...modes(root), realpath: () => { throw new Error('gone'); } }), false);
+  assert.equal(trustedInstallLocation('/r/link/codex', { ...modes(root, { 'Users': { uid: 502, gid: 20, mode: 0o40755 } }), realpath: () => '/r/Users/Shared/codex' }), false, 'ancestors of the real path, not of the link');
+});
+
+function placed(t) {
+  const root = fresh(t), official = join(root, 'Applications', 'ChatGPT.app'), shared = join(root, 'Users', 'Shared', 'Copy.app');
+  for (const app of [official, shared]) plant(join(app, 'Contents', 'Resources'), 'codex');
+  return { root, official, shared, list: [official, shared].join('\n') };
+}
+const trustBy = (root) => file => trustedInstallLocation(file, modes(root, { 'Users/Shared': { uid: 0, gid: 0, mode: 0o41777 } }));
+
+test('SEC-268: the official app in /Applications is found and used', t => {
+  const { root, official, list } = placed(t), ran = [];
+  const binary = findDesktopBinary(fakeRun(list, [official], []), file => { ran.push(file); return 'codex-cli 0.200.0'; }, trustBy(root));
+  assert.equal(binary, join(official, 'Contents', 'Resources', 'codex'));
+});
+
+test('SEC-268: a vendor-signed copy in a world-writable folder alone is not chosen and never run', t => {
+  const { root, shared } = placed(t), ran = [], calls = [];
+  assert.throws(() => findDesktopBinary(fakeRun(shared, [shared], calls), file => { ran.push(file); return 'codex-cli 0.200.0'; }, trustBy(root)), error => error.code === 'codex_desktop_not_identified');
+  assert.deepEqual(ran, []);
+  assert.ok(!calls.some(call => call[0] === '/usr/bin/codesign'), 'rejected before codesign');
+});
+
+test('SEC-268: a vendor-signed copy in a world-writable folder beside the official app is ignored and the official app is chosen', t => {
+  const { root, official, shared, list } = placed(t), ran = [];
+  const binary = findDesktopBinary(fakeRun(list, [official, shared], []), file => { ran.push(file); return 'codex-cli 0.200.0'; }, trustBy(root));
+  assert.equal(binary, join(official, 'Contents', 'Resources', 'codex'));
+  assert.deepEqual(ran, [binary]);
+});
+
+const savedConfig = binary => ({ enabled: true, binary });
+const profile = { codex_steer_command: 'steer codex' };
+
+test('SEC-268: a saved app binary that fails verification is never returned; the official one is rediscovered', async t => {
+  const dir = fresh(t), saved = '/Applications/ChatGPT.app/Contents/Resources/codex', rediscovered = '/Applications/Codex.app/Contents/Resources/codex';
+  const checked = [];
+  const got = await currentCodexDesktopBinary(profile, savedConfig(saved), { directory: dir, platform: 'darwin', exists: () => true,
+    verifySaved: file => { checked.push(file); return false; }, find: () => rediscovered });
+  assert.equal(got, rediscovered);
+  assert.deepEqual(checked, [saved]);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8')).binary, rediscovered);
+});
+
+test('SEC-268: a replaced saved app binary with nothing official to fall back on stops with CODEX_DESKTOP_BINARY_MOVED', async t => {
+  const dir = fresh(t);
+  await assert.rejects(currentCodexDesktopBinary(profile, savedConfig('/Applications/ChatGPT.app/Contents/Resources/codex'), { directory: dir, platform: 'darwin',
+    exists: () => true, verifySaved: () => false, find: () => { throw new Error('none'); } }), error => error.delivery_code === 'CODEX_DESKTOP_BINARY_MOVED');
+});
+
+test('SEC-268: a verified saved binary, a non-app path and other platforms keep returning the saved path', async t => {
+  const dir = fresh(t), app = '/Applications/ChatGPT.app/Contents/Resources/codex', find = () => { throw new Error('must not rediscover'); };
+  assert.equal(await currentCodexDesktopBinary(profile, savedConfig(app), { directory: dir, platform: 'darwin', exists: () => true, verifySaved: () => true, find }), app);
+  assert.equal(await currentCodexDesktopBinary(profile, savedConfig('/opt/codex/bin/codex'), { directory: dir, platform: 'darwin', exists: () => true, verifySaved: () => false, find }), '/opt/codex/bin/codex');
+  assert.equal(await currentCodexDesktopBinary(profile, savedConfig(app), { directory: dir, platform: 'linux', exists: () => true, verifySaved: () => false, find }), app);
 });
