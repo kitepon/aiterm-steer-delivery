@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, utimesSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, delimiter } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -117,11 +117,12 @@ test('F1: one-shot deliveries are indexed, unlinked when emitted, and swept afte
   assert.ok(!existsSync(failedDir));
 });
 
-test('F2: a burst of sends to an idle conversation starts one agy and asks wake admission once; the first hook re-arms the waker', async t => {
+// The lock is platform independent; the fake agy is a POSIX shell script, and Windows cannot spawn a .cmd shim without a shell (same skip as antigravity-receiver.test.mjs).
+test('F2: a burst of sends to an idle conversation starts one agy and asks wake admission once; the first hook re-arms the waker', { skip: process.platform === 'win32' }, async t => {
   const root = fresh(t), bin = join(root, 'bin'), log = join(root, 'agy.log');
   mkdirSync(bin);
   writeFileSync(join(bin, 'agy'), '#!/bin/sh\necho "$@" >> ' + JSON.stringify(log) + '\nsleep 3\n'); chmodSync(join(bin, 'agy'), 0o755);
-  const saved = process.env.PATH; process.env.PATH = bin + ':' + saved; t.after(() => { process.env.PATH = saved; });
+  const saved = process.env.PATH; process.env.PATH = bin + delimiter + saved; t.after(() => { process.env.PATH = saved; });
   const stages = [];
   const p = profile(root, async (effect, action) => { stages.push(effect.stage); return action(); });
   const conv = randomUUID();
