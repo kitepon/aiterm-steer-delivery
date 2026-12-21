@@ -131,22 +131,36 @@ const hostTrustFs: InstallTrustFs = { realpath: file => fs.realpathSync(file), s
 const MACOS_ADMIN_GID = 80;
 
 /**
- * Whether only root or the current user can have put `file` where it is: its real path and every ancestor up to `/` is owned by root or
- * this user, is not world-writable, and is not group-writable (except root:admin, the mode of /Applications). A validly signed copy that
- * another user placed in /Users/Shared or their own directory fails here, so it cannot be swapped in after setup or crowd out the official app.
+ * Whether only root, an administrator or the current user can have put `file` where it is. Its real path and every ancestor up to `/` must not be
+ * world-writable and not group-writable (except root:admin, the mode of /Applications), and must be owned by root or this user.
+ * One addition: when every ancestor above the outermost `.app` is root-owned (so only an administrator could install there), the `.app` and
+ * everything inside it may also be owned by the administrator who installed it (on a Mac with several accounts, an admin drags ChatGPT.app into
+ * /Applications and a standard account runs Steer); inside the bundle group-write is allowed for the admin group only.
+ * A validly signed copy that another user placed in /Users/Shared or their own directory still fails.
  */
 export function trustedInstallLocation(file: string, trust: InstallTrustFs = hostTrustFs): boolean {
   try {
-    let current = trust.realpath(file);
-    for (;;) {
-      const { uid, gid, mode } = trust.stat(current);
-      if (uid !== 0 && uid !== trust.uid) return false;
-      if ((mode & 0o002) !== 0) return false;
-      if ((mode & 0o020) !== 0 && !(uid === 0 && gid === MACOS_ADMIN_GID)) return false;
+    const chain: { name: string; uid: number; gid: number; mode: number }[] = [];
+    for (let current = trust.realpath(file); ; ) {
+      chain.unshift({ name: path.basename(current), ...trust.stat(current) });
       const parent = path.dirname(current);
-      if (parent === current) return true;
+      if (parent === current) break;
       current = parent;
     }
+    const worldWritable = (entry: { mode: number }) => (entry.mode & 0o002) !== 0;
+    const groupWritable = (entry: { mode: number }) => (entry.mode & 0o020) !== 0;
+    const strict = (entry: { uid: number; gid: number; mode: number }, owners: number[]) =>
+      owners.includes(entry.uid) && !worldWritable(entry) && (!groupWritable(entry) || (entry.uid === 0 && entry.gid === MACOS_ADMIN_GID));
+    const app = chain.findIndex(entry => /\.app$/i.test(entry.name));
+    const above = app < 0 ? chain : chain.slice(0, app);
+    if (!above.every(entry => strict(entry, [0, trust.uid]))) return false;
+    if (app < 0) return true;
+    const inside = chain.slice(app);
+    const adminOnly = above.every(entry => entry.uid === 0);
+    const installer = inside[0].uid;
+    return inside.every(entry => adminOnly
+      ? [0, trust.uid, installer].includes(entry.uid) && !worldWritable(entry) && (!groupWritable(entry) || entry.gid === MACOS_ADMIN_GID)
+      : strict(entry, [0, trust.uid]));
   } catch { return false; }
 }
 const runDesktopTool: DesktopRun = (file, args) => spawnSync(file, args, { encoding: "utf8", timeout: 10_000, windowsHide: true });
