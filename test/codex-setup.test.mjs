@@ -47,7 +47,8 @@ test('Desktopが見つからなければCodex CLIを使い、どちらも無け�
   const missing = () => { throw new SetupError('codex_desktop_not_identified', 'no desktop'); };
   assert.equal(findSteerBinary(() => '/Applications/Codex.app/codex', () => assert.fail('CLIは使わない')), '/Applications/Codex.app/codex');
   assert.equal(findSteerBinary(missing, () => '/opt/homebrew/bin/codex'), '/opt/homebrew/bin/codex');
-  assert.throws(() => findSteerBinary(missing, () => { throw new SetupError('codex_binary_unavailable', 'none'); }), error => error.code === 'codex_desktop_not_identified');
+  assert.throws(() => findSteerBinary(missing, () => { throw new SetupError('codex_binary_unavailable', 'none'); }), error => error.code === 'codex_binary_unavailable');
+  assert.throws(() => findSteerBinary(() => { throw new SetupError('codex_version_unsupported', 'desktop too old'); }, () => { throw new SetupError('codex_binary_unavailable', 'none'); }), error => error.code === 'codex_version_unsupported');
   assert.throws(() => findSteerBinary(missing, () => { throw new SetupError('codex_version_unsupported', 'old'); }), error => error.code === 'codex_version_unsupported');
 });
 

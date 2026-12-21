@@ -97,7 +97,7 @@ export async function runCursorReceive(
     }
     const roots = typeof hookRoot === "string" ? [hookRoot] : [...hookRoot];
     const root = roots.find(each => fs.existsSync(path.join(each, "deliveries", argv[1]))) ?? roots[0];
-    if (root === undefined) throw new Error("受信の置き場がありません");
+    if (root === undefined) throw new Error("No place to receive into");
     const result = await receiveCursorAnswer(root, argv[1], undefined, reader);
     // 読み手が居ない。回答は引き取らず、置き場に残したまま終わる。
     if (result.outcome === "reader_gone") return 5;

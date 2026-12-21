@@ -28,7 +28,7 @@ test('1個だけ読む口は、全processの一覧と同じ開始時刻を返す
     assert.deepEqual(rows.map(row => row.pid).sort((a, b) => a - b), [process.pid, other.pid].sort((a, b) => a - b), '重ねたpidは1回、居ないpidは返さない');
     for (const row of rows) assert.equal(row.started_identity, expected(row.pid), `pid ${row.pid} の開始時刻が一覧と同じ`);
     assert.deepEqual(readProcessIdentities([]), []);
-    assert.throws(() => readProcessIdentities([-1]), /pidが不正/);
+    assert.throws(() => readProcessIdentities([-1]), /pid for the process query is invalid/);
   } finally { await stopped(other); }
 });
 

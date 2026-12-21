@@ -1,4 +1,4 @@
-# channelの保存と出力（正式0.5.1）
+# channelの保存と出力
 
 [図](channel.svg) / [source](../../src/channel.ts)。全責務はchannel.tsが持つ。channel-state.tsやenqueueChannelはこの版には存在しない。
 

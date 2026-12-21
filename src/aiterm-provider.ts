@@ -79,7 +79,7 @@ const unavailable = (message: string, outcomeUnknown = false) => new CodexDelive
 async function callAiterm(args: string[], input: string | null, options: AitermProviderOptions, sends: boolean): Promise<any> {
   const provider = findAitermDeliveryProvider(options);
   if (!provider) {
-    throw unavailable("Aitermの配送の入口（aiterm-parent-delivery）が見つかりません。Aiterm 0.56.0以上を導入し、aiterm-setupを実行してください。本文は送っていません");
+    throw unavailable("Aiterm delivery entry (aiterm-parent-delivery) not found. Install Aiterm 0.56.0 or later and run aiterm-setup. The text was not sent");
   }
   const result = await new Promise<{ stdout: string; started: boolean; failure: string | null }>(resolve => {
     let stdout = "";
@@ -87,24 +87,24 @@ async function callAiterm(args: string[], input: string | null, options: AitermP
     let settled = false;
     const finish = (failure: string | null) => { if (settled) return; settled = true; clearTimeout(timer); resolve({ stdout, started, failure }); };
     const child = spawn(provider.node, [provider.cli, ...args], { stdio: ["pipe", "pipe", "ignore"], env: options.env ?? process.env, windowsHide: true });
-    const timer = setTimeout(() => { child.kill("SIGKILL"); finish("時間内に返りがありません"); }, options.timeout_ms ?? 90_000);
+    const timer = setTimeout(() => { child.kill("SIGKILL"); finish("No reply within the time limit"); }, options.timeout_ms ?? 90_000);
     child.once("spawn", () => { started = true; });
-    child.once("error", (error: NodeJS.ErrnoException) => finish(`起動できません（${error.code ?? "unknown"}）`));
+    child.once("error", (error: NodeJS.ErrnoException) => finish(`Cannot start (${error.code ?? "unknown"})`));
     child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
     child.stdin.on("error", () => { /* 相手が先に終わった時は、closeで扱う */ });
     child.once("close", () => finish(null));
     child.stdin.end(input ?? "");
   });
-  if (result.failure) throw unavailable(`Aitermの配送の入口を呼べません: ${result.failure}`, sends && result.started);
+  if (result.failure) throw unavailable(`Cannot call the Aiterm delivery entry: ${result.failure}`, sends && result.started);
   let value: any;
   try { value = JSON.parse(result.stdout.split("\n").filter(Boolean).at(-1) ?? ""); }
-  catch { throw unavailable("Aitermの配送の入口が、読めない返りを出しました", sends); }
+  catch { throw unavailable("The Aiterm delivery entry returned an unreadable reply", sends); }
   if (value?.schema !== AITERM_PARENT_DELIVERY_SCHEMA || typeof value.ok !== "boolean") {
-    throw unavailable("Aitermの配送の入口の返りの形が合いません。Aitermを更新してください", sends);
+    throw unavailable("The reply shape of the Aiterm delivery entry does not match. Update Aiterm", sends);
   }
   if (!value.ok) {
     const code = typeof value.code === "string" ? value.code : "AITERM_PROVIDER_FAILED";
-    const message = typeof value.message === "string" ? value.message : "Aitermが配送を断りました";
+    const message = typeof value.message === "string" ? value.message : "Aiterm refused the delivery";
     // Aitermの文面は「理由の符号: 文」の形で来る。符号を二重に付けない。
     throw new CodexDeliveryError(code, message.startsWith(`${code}: `) ? message.slice(code.length + 2) : message, value.outcome_unknown === true);
   }
@@ -121,7 +121,7 @@ export async function verifyCodexParentViaAiterm(parent: CodexParent, options: A
   Promise<{ thread: CodexParentThread; steer: "enabled" | "disabled" }> {
   const value = await callAiterm(["codex", "verify", ...target(parent)], null, options, false);
   if (value.verified !== true || typeof value.thread?.thread_id !== "string" || !["enabled", "disabled"].includes(value.steer)) {
-    throw unavailable("Aitermの配送の入口の返りの形が合いません。Aitermを更新してください");
+    throw unavailable("The reply shape of the Aiterm delivery entry does not match. Update Aiterm");
   }
   return { thread: value.thread, steer: value.steer };
 }
@@ -132,7 +132,7 @@ export async function submitCodexParentAnswerViaAiterm(parent: CodexParent, deli
   z.uuid().parse(deliveryId);
   const value = await callAiterm(["codex", "submit", ...target(parent), "--delivery", deliveryId, "--text-file", "-"], text, options, true);
   if (!(value.queued_submission_id === null || typeof value.queued_submission_id === "string")) {
-    throw unavailable("Aitermの配送の入口の返りの形が合いません。Aitermを更新してください", true);
+    throw unavailable("The reply shape of the Aiterm delivery entry does not match. Update Aiterm", true);
   }
   return { queued_submission_id: value.queued_submission_id };
 }

@@ -45,7 +45,7 @@ export async function runClaudeHookMain(profile: ProductProfile, root: string = 
     // Grokの起動では何も記録しない（共有のsettingsのhookが動いただけ）。
     if (event !== null && typeof event === "object" && typeof (event as { hookEventName?: unknown }).hookEventName === "string") { foreign = true; return; }
     if (profile.delivery_admission && profile.channels)
-      throw new DeliveryAdmissionError("DELIVERY_ADMISSION_UNSUPPORTED", "channel入力の実行受付が未接続です");
+      throw new DeliveryAdmissionError("DELIVERY_ADMISSION_UNSUPPORTED", "The channel input execution port is not connected");
     const write = (text: string) => new Promise<void>((resolve, reject) => {
       process.stderr.write(text, error => error ? reject(error) : resolve());
     });
@@ -61,20 +61,20 @@ export async function runClaudeHookMain(profile: ProductProfile, root: string = 
         if (process.exitCode === 0 && profile.channels) process.exitCode = await runClaudeChannelWaiter(profile, event, write);
         break;
       case "Stop":
-        if (!profile.channels) throw new Error("CLAUDE_PARENT_HOOK_EVENT_INVALID: 未対応のhookです");
+        if (!profile.channels) throw new Error("CLAUDE_PARENT_HOOK_EVENT_INVALID: unsupported hook");
         process.exitCode = await runClaudeChannelWaiter(profile, event, write);
         break;
       case "SessionStart":
         // 会話が起動し直して再開された時は、番が1つも回らないうちから、前のprocessが開いたchannelの待機を張る。
         // 開いているchannelが無い会話（新しい会話、/clearの後）では、何もせず0で終わる。
-        if (!profile.channels) throw new Error("CLAUDE_PARENT_HOOK_EVENT_INVALID: 未対応のhookです");
+        if (!profile.channels) throw new Error("CLAUDE_PARENT_HOOK_EVENT_INVALID: unsupported hook");
         process.exitCode = await runClaudeChannelWaiter(profile, event, write);
         break;
       case "SessionEnd":
         closeClaudeParentSession(event, root);
         if (profile.channels) closeClaudeSessionChannels(profile, event);
         break;
-      default: throw new Error("CLAUDE_PARENT_HOOK_EVENT_INVALID: 未対応のhookです");
+      default: throw new Error("CLAUDE_PARENT_HOOK_EVENT_INVALID: unsupported hook");
     }
   } catch (error) {
     failure = error;
@@ -121,7 +121,7 @@ export async function runCursorHookMain(profile: ProductProfile, root: string | 
     if (profile.delivery_admission) {
       const roots = typeof root === "string" ? [root] : [...new Set(root)];
       if (roots.length !== 1 || profile.channels)
-        throw new DeliveryAdmissionError("DELIVERY_ADMISSION_UNSUPPORTED", "複数scope/channelのCursor出力受付が未接続です");
+        throw new DeliveryAdmissionError("DELIVERY_ADMISSION_UNSUPPORTED", "The Cursor output port for multiple scopes/channels is not connected");
       let emitted = false;
       const result = await handleCursorHook(profile, input.length ? input : "{}", roots[0], async value => {
         await new Promise<void>((resolve, reject) => process.stdout.write(`${JSON.stringify(value)}\n`, error => error ? reject(error) : resolve()));
@@ -138,7 +138,7 @@ export async function runCursorHookMain(profile: ProductProfile, root: string | 
       }
     }
     if (profile.channels) {
-      if (profile.delivery_admission) throw new DeliveryAdmissionError("DELIVERY_ADMISSION_UNSUPPORTED", "channel入力の実行受付が未接続です");
+      if (profile.delivery_admission) throw new DeliveryAdmissionError("DELIVERY_ADMISSION_UNSUPPORTED", "The channel input execution port is not connected");
       let event: unknown = null;
       try { event = JSON.parse(input); } catch { /* 単発配送と同じく、読めない入力には何も返さない */ }
       if (event !== null && typeof event === "object") {

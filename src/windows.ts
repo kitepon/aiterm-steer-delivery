@@ -29,7 +29,7 @@ export function resolveWindowsPowerShell7(probe: WindowsPowerShellProbe = defaul
       && path.win32.basename(candidate).toLowerCase() === WINDOWS_POWERSHELL_7_COMMAND)
     ?? path.win32.join(process.env.ProgramFiles ?? "C:\\Program Files", "PowerShell", "7", WINDOWS_POWERSHELL_7_COMMAND);
   const fail = (): never => { throw new PowerShellError(
-    `PowerShell 7が必要です。Microsoft公式経路で導入してください: ${WINDOWS_POWERSHELL_7_INSTALL}`,
+    `PowerShell 7 is required. Install it through the official Microsoft route: ${WINDOWS_POWERSHELL_7_INSTALL}`,
   ); };
   const executable = resolved as string;
   const version = probe(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",

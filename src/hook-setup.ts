@@ -57,17 +57,17 @@ export function mergeClaudeParentHooks(profile: ProductProfile, file: string, ho
   let current: Record<string, unknown> = {};
   if (existsSync(target)) {
     try { current = JSON.parse(readFileSync(target, "utf8")); }
-    catch { throw new SetupError("config_invalid", "Claudeのhook設定JSONを読めません"); }
+    catch { throw new SetupError("config_invalid", "Cannot read the Claude hook settings JSON"); }
   }
   if (!record(current) || (current.hooks !== undefined && !record(current.hooks))) {
-    throw new SetupError("config_invalid", "Claudeのhooks設定はobjectである必要があります");
+    throw new SetupError("config_invalid", "The Claude hooks settings must be an object");
   }
-  if (current.disableAllHooks === true) throw new SetupError("claude_parent_hooks_disabled", "Claudeのhookが無効です。disableAllHooksをfalseに変更してからsetupしてください");
+  if (current.disableAllHooks === true) throw new SetupError("claude_parent_hooks_disabled", "Claude hooks are disabled. Set disableAllHooks to false, then run setup");
   const hooks = { ...current.hooks as Record<string, unknown> | undefined };
   for (const [event, additions] of Object.entries(claudeParentHookEntries(profile, hook))) {
     const previous = hooks[event] ?? [];
     if (!Array.isArray(previous) || previous.some(group => !record(group) || !Array.isArray(group.hooks))) {
-      throw new SetupError("config_invalid", `Claudeの${event} hook形式を読めません`);
+      throw new SetupError("config_invalid", `Cannot read the Claude ${event} hook format`);
     }
     // 登録済みの中身が同じなら並びごと保つ。後から他製品が足したhookより後ろへ、自分のentryを移さない。
     const owned = previous.flatMap(group => (group.hooks as unknown[]).filter(entry => isClaudeParentHook(profile, entry)));
@@ -88,7 +88,7 @@ export function mergeClaudeParentHooks(profile: ProductProfile, file: string, ho
     renameSync(temporary, target);
   } finally { if (existsSync(temporary)) unlinkSync(temporary); }
   if (!isDeepStrictEqual(JSON.parse(readFileSync(target, "utf8")), next)) {
-    throw new SetupError("config_readback_failed", "Claudeのhook登録の読戻しが一致しません");
+    throw new SetupError("config_readback_failed", "The Claude hook registration read-back does not match");
   }
   return "configured";
 }
@@ -138,15 +138,15 @@ export function removeClaudeParentHooks(profile: ProductProfile, file: string): 
   const target = realpathSync(file);
   const current = JSON.parse(readFileSync(target, "utf8"));
   if (!record(current) || (current.hooks !== undefined && !record(current.hooks))) {
-    throw new SetupError("config_invalid", "Claudeのhook設定を読めません");
+    throw new SetupError("config_invalid", "Cannot read the Claude hook settings");
   }
   if (current.hooks === undefined) return "unchanged";
   const hooks = { ...current.hooks as Record<string, unknown> | undefined };
   for (const event of ["PreToolUse", "PostToolUse", "Stop", "SessionStart", "SessionEnd"]) {
     if (hooks[event] === undefined) continue;
-    if (!Array.isArray(hooks[event])) throw new SetupError("config_invalid", "Claudeのhook設定を読めません");
+    if (!Array.isArray(hooks[event])) throw new SetupError("config_invalid", "Cannot read the Claude hook settings");
     hooks[event] = (hooks[event] as unknown[]).map(group => {
-      if (!record(group) || !Array.isArray(group.hooks)) throw new SetupError("config_invalid", "Claudeのhook設定を読めません");
+      if (!record(group) || !Array.isArray(group.hooks)) throw new SetupError("config_invalid", "Cannot read the Claude hook settings");
       return { ...group, hooks: group.hooks.filter(entry => !isClaudeParentHook(profile, entry)) };
     }).filter(group => group.hooks.length > 0);
   }
@@ -158,7 +158,7 @@ export function removeClaudeParentHooks(profile: ProductProfile, file: string): 
     copyFileSync(target, `${target}${profile.backup_suffix}`);
     renameSync(temporary, target);
   } finally { if (existsSync(temporary)) unlinkSync(temporary); }
-  if (!isDeepStrictEqual(JSON.parse(readFileSync(target, "utf8")), next)) throw new SetupError("config_readback_failed", "Claude hook解除の読戻しが一致しません");
+  if (!isDeepStrictEqual(JSON.parse(readFileSync(target, "utf8")), next)) throw new SetupError("config_readback_failed", "The Claude hook removal read-back does not match");
   return "removed";
 }
 
@@ -185,20 +185,20 @@ export function mergeCursorParentHooks(profile: ProductProfile, file: string, ho
   let current: Record<string, unknown> = { version: 1, hooks: {} };
   if (existsSync(target)) {
     try { current = JSON.parse(readFileSync(target, "utf8")); }
-    catch { throw new SetupError("config_invalid", "Cursorのhook設定JSONを読めません"); }
+    catch { throw new SetupError("config_invalid", "Cannot read the Cursor hook settings JSON"); }
   } else {
     try {
-      if (lstatSync(file).isSymbolicLink()) throw new SetupError("config_invalid", "Cursorのhooks設定symlinkの参照先がありません");
+      if (lstatSync(file).isSymbolicLink()) throw new SetupError("config_invalid", "The target of the Cursor hooks settings symlink does not exist");
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   }
   if (!record(current) || (current.hooks !== undefined && !record(current.hooks))) {
-    throw new SetupError("config_invalid", "Cursorのhooks設定はobjectである必要があります");
+    throw new SetupError("config_invalid", "The Cursor hooks settings must be an object");
   }
   const hooks = { ...(current.hooks as Record<string, unknown> | undefined) };
   const entry = { command: cursorParentHookCommand(hook), timeout: 15 };
   for (const event of ["afterMCPExecution", "postToolUse"]) {
     const previous = hooks[event] ?? [];
-    if (!Array.isArray(previous)) throw new SetupError("config_invalid", `Cursorの${event} hook形式を読めません`);
+    if (!Array.isArray(previous)) throw new SetupError("config_invalid", `Cannot read the Cursor ${event} hook format`);
     const retained = previous.filter(hook => !ownsCursorParentHook(profile, hook));
     const owned = previous.filter(hook => ownsCursorParentHook(profile, hook));
     if (owned.length === 1 && isDeepStrictEqual(owned[0], entry) && retained.length + 1 === previous.length) continue;
@@ -215,7 +215,7 @@ export function mergeCursorParentHooks(profile: ProductProfile, file: string, ho
     renameSync(temporary, target);
   } finally { if (existsSync(temporary)) unlinkSync(temporary); }
   if (!isDeepStrictEqual(JSON.parse(readFileSync(target, "utf8")), next)) {
-    throw new SetupError("config_readback_failed", "Cursorのhook登録の読戻しが一致しません");
+    throw new SetupError("config_readback_failed", "The Cursor hook registration read-back does not match");
   }
   return "configured";
 }
@@ -225,13 +225,13 @@ export function removeCursorParentHooks(profile: ProductProfile, file: string): 
   const target = realpathSync(file);
   const current = JSON.parse(readFileSync(target, "utf8"));
   if (!record(current) || (current.hooks !== undefined && !record(current.hooks))) {
-    throw new SetupError("config_invalid", "Cursorのhook設定を読めません");
+    throw new SetupError("config_invalid", "Cannot read the Cursor hook settings");
   }
   if (current.hooks === undefined) return "unchanged";
   const hooks = { ...(current.hooks as Record<string, unknown>) };
   for (const event of ["afterMCPExecution", "postToolUse"]) {
     if (hooks[event] === undefined) continue;
-    if (!Array.isArray(hooks[event])) throw new SetupError("config_invalid", "Cursorのhook設定を読めません");
+    if (!Array.isArray(hooks[event])) throw new SetupError("config_invalid", "Cannot read the Cursor hook settings");
     const retained = (hooks[event] as unknown[]).filter(hook => !ownsCursorParentHook(profile, hook));
     if (retained.length) hooks[event] = retained;
     else delete hooks[event];
@@ -245,7 +245,7 @@ export function removeCursorParentHooks(profile: ProductProfile, file: string): 
     renameSync(temporary, target);
   } finally { if (existsSync(temporary)) unlinkSync(temporary); }
   if (!isDeepStrictEqual(JSON.parse(readFileSync(target, "utf8")), next)) {
-    throw new SetupError("config_readback_failed", "Cursor hook解除の読戻しが一致しません");
+    throw new SetupError("config_readback_failed", "The Cursor hook removal read-back does not match");
   }
   return "removed";
 }
@@ -270,7 +270,7 @@ function writeJsonAtomicWithBackup(profile: ProductProfile, target: string, next
     renameSync(temporary, target);
   } finally { if (existsSync(temporary)) unlinkSync(temporary); }
   if (!isDeepStrictEqual(JSON.parse(readFileSync(target, "utf8")), next)) {
-    throw new SetupError("config_readback_failed", `${errorLabel}の読戻しが一致しません`);
+    throw new SetupError("config_readback_failed", `The read-back of ${errorLabel} does not match`);
   }
 }
 
@@ -292,13 +292,13 @@ export function mergeAntigravityParentHooks(
   let current: Record<string, unknown> = {};
   if (existsSync(target)) {
     try { current = JSON.parse(readFileSync(target, "utf8")); }
-    catch { throw new SetupError("config_invalid", "Antigravityのhook設定JSONを読めません"); }
+    catch { throw new SetupError("config_invalid", "Cannot read the Antigravity hook settings JSON"); }
   } else {
     try {
-      if (lstatSync(file).isSymbolicLink()) throw new SetupError("config_invalid", "Antigravityのhooks設定symlinkの参照先がありません");
+      if (lstatSync(file).isSymbolicLink()) throw new SetupError("config_invalid", "The target of the Antigravity hooks settings symlink does not exist");
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   }
-  if (!record(current)) throw new SetupError("config_invalid", "Antigravityのhooks設定はobjectである必要があります");
+  if (!record(current)) throw new SetupError("config_invalid", "The Antigravity hooks settings must be an object");
   const server = escapeRegex(profile.mcp_server);
   const tools = profile.dispatch_tools.map(escapeRegex).join("|");
   const matcher = `^(mcp_${server}_(${tools})|mcp__${server}__(${tools})|call_mcp_tool)$`;
@@ -308,7 +308,7 @@ export function mergeAntigravityParentHooks(
   const group = { PostToolUse: [{ matcher, hooks: [handler] }], PreInvocation: [handler], Stop: [handler] };
   const next = { ...current, [groupName]: group };
   if (isDeepStrictEqual(current, next)) return "unchanged";
-  writeJsonAtomicWithBackup(profile, target, next, "Antigravityのhook登録");
+  writeJsonAtomicWithBackup(profile, target, next, "Antigravity hook registration");
   return "configured";
 }
 
@@ -318,12 +318,12 @@ export function removeAntigravityParentHooks(profile: ProductProfile, file: stri
   const target = realpathSync(file);
   let current: unknown;
   try { current = JSON.parse(readFileSync(target, "utf8")); }
-  catch { throw new SetupError("config_invalid", "Antigravityのhook設定JSONを読めません"); }
-  if (!record(current)) throw new SetupError("config_invalid", "Antigravityのhook設定を読めません");
+  catch { throw new SetupError("config_invalid", "Cannot read the Antigravity hook settings JSON"); }
+  if (!record(current)) throw new SetupError("config_invalid", "Cannot read the Antigravity hook settings");
   const groupName = `${profile.id}-steer`;
   if (!(groupName in current)) return "unchanged";
   const next = { ...current };
   delete next[groupName];
-  writeJsonAtomicWithBackup(profile, target, next, "Antigravity hook解除");
+  writeJsonAtomicWithBackup(profile, target, next, "Antigravity hook removal");
   return "removed";
 }

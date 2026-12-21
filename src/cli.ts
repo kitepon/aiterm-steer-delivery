@@ -28,74 +28,144 @@ const profileFileSchema = z.object({
   id: z.string().regex(/^[a-z0-9-]{1,40}$/), display_name: z.string().min(1), setup_command: z.string().min(1),
   codex_steer_command: z.string().min(1), mcp_server: z.string().min(1), dispatch_tools: z.array(z.string().min(1)),
   state_root: z.string().refine(value => path.isAbsolute(value)), config_root: z.string().refine(value => path.isAbsolute(value)),
-  hooks: z.object({ codex: z.string().min(1), claude: z.string().min(1), cursor: z.string().min(1) }).strict(),
+  hooks: z.object({ codex: z.string().min(1), claude: z.string().min(1), cursor: z.string().min(1), antigravity: z.string().min(1).optional() }).strict(),
   codex_client_name: z.string().min(1), codex_hook_schema: z.string().min(1), backup_suffix: z.string().min(1),
+  channels: z.unknown().optional(), delivery_admission: z.unknown().optional(),
 }).strict();
 
-export function loadProfile(file: string): ProductProfile {
-  const value = profileFileSchema.parse(JSON.parse(fs.readFileSync(file, "utf8")));
-  return { ...value, state_root: () => value.state_root, config_root: () => value.config_root };
+export const CLI_USAGE_TEXT = `Usage: aiterm-steer-delivery --profile <file> codex <command> [options]
+
+Commands:
+  parent --client <name> --meta <json>                  Resolve the parent Codex conversation from an MCP request
+  verify --thread <uuid> [--codex-home <dir>]           Verify that the parent thread exists
+  submit --thread <uuid> --delivery <uuid> --text-file <file|-> [--codex-home <dir>]
+                                                        Queue an answer for the parent thread
+  state  --thread <uuid> --delivery <uuid> [--codex-home <dir>]
+                                                        Show the delivery state (and the wake result when finished)
+  wake   --thread <uuid> --delivery <uuid> [--delay-ms <n>] [--codex-home <dir>]
+                                                        Wake a sleeping parent conversation now
+  setup  [enable|disable|status]                        Enable, disable or inspect Steer in Codex (default: status)
+
+Options:
+  --profile <file>   Product profile JSON (required)
+  -h, --help         Show this help (exit 0)
+
+Output is one JSON line on stdout; failures are {ok:false, code, message, outcome_unknown} with exit 1.`;
+
+function usageError(message: string): Error {
+  return Object.assign(new Error(message), { delivery_code: "CLI_USAGE" });
 }
 
-function option(args: string[], name: string): string | undefined {
-  const index = args.indexOf(name);
-  return index >= 0 ? args[index + 1] : undefined;
+export function loadProfile(file: string): ProductProfile {
+  let value: z.infer<typeof profileFileSchema>;
+  try { value = profileFileSchema.parse(JSON.parse(fs.readFileSync(file, "utf8"))); }
+  catch (error) {
+    if (error instanceof z.ZodError) throw usageError(`Invalid profile ${file}: ${error.issues.map(issue => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ")}`);
+    if (error instanceof SyntaxError) throw usageError(`Profile ${file} is not valid JSON: ${error.message}`);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "EISDIR") throw usageError(`Cannot read profile file: ${file}`);
+    throw error;
+  }
+  return { ...value, state_root: () => value.state_root, config_root: () => value.config_root } as ProductProfile;
 }
-function required(args: string[], name: string): string {
-  const value = option(args, name);
-  if (value === undefined) throw Object.assign(new Error(`${name} がありません`), { delivery_code: "CLI_USAGE" });
+
+/** Parses "--flag value" pairs; an unknown flag, a stray word or a missing value is a CLI_USAGE error. */
+function parseFlags(args: string[], allowed: string[]): Map<string, string> {
+  const flags = new Map<string, string>();
+  for (let index = 0; index < args.length; index += 2) {
+    const name = args[index];
+    if (!allowed.includes(name)) throw usageError(`Unknown option or argument: ${name}. Allowed: ${allowed.join(", ") || "(none)"}`);
+    const value = args[index + 1];
+    if (value === undefined || (value.startsWith("-") && value !== "-")) throw usageError(`${name} needs a value`);
+    if (flags.has(name)) throw usageError(`${name} was given more than once`);
+    flags.set(name, value);
+  }
+  return flags;
+}
+function required(flags: Map<string, string>, name: string): string {
+  const value = flags.get(name);
+  if (value === undefined) throw usageError(`${name} is missing`);
   return value;
 }
-function parent(args: string[]): CodexParent {
-  return { thread_id: z.uuid().parse(required(args, "--thread")), codex_home: path.resolve(option(args, "--codex-home") ?? realCodexHome()) };
+function uuid(flags: Map<string, string>, name: string): string {
+  const value = required(flags, name);
+  if (!z.uuid().safeParse(value).success) throw usageError(`${name} must be a UUID: ${value}`);
+  return value;
+}
+function parent(flags: Map<string, string>): CodexParent {
+  return { thread_id: uuid(flags, "--thread"), codex_home: path.resolve(flags.get("--codex-home") ?? realCodexHome()) };
 }
 async function readText(source: string): Promise<string> {
-  if (source !== "-") return fs.readFileSync(source, "utf8");
+  if (source !== "-") {
+    try { return fs.readFileSync(source, "utf8"); }
+    catch (error) { throw usageError(`Cannot read --text-file ${source}: ${(error as NodeJS.ErrnoException).code ?? "error"}`); }
+  }
   let text = "";
   process.stdin.setEncoding("utf8");
   for await (const chunk of process.stdin) text += chunk;
   return text;
 }
 
+export function helpRequested(argv: string[]): boolean {
+  return argv.includes("--help") || argv.includes("-h");
+}
+
 export async function runCli(argv: string[]): Promise<unknown> {
-  const profilePath = required(argv, "--profile");
-  const profile = loadProfile(profilePath);
-  const rest = argv.filter((_, index) => index !== argv.indexOf("--profile") && index !== argv.indexOf("--profile") + 1);
+  if (argv.length === 0) throw usageError(`No command given.\n${CLI_USAGE_TEXT}`);
+  const profileIndex = argv.indexOf("--profile");
+  if (profileIndex < 0) throw usageError(`--profile is missing\n${CLI_USAGE_TEXT}`);
+  const profilePath = argv[profileIndex + 1];
+  if (profilePath === undefined || profilePath.startsWith("-")) throw usageError("--profile needs a file");
+  const rest = argv.filter((_, index) => index !== profileIndex && index !== profileIndex + 1);
   const [kind, command, ...args] = rest;
-  if (kind !== "codex") throw Object.assign(new Error("対応するのは codex だけです"), { delivery_code: "CLI_USAGE" });
+  if (kind !== "codex") throw usageError(`Only codex is supported (got: ${kind ?? "nothing"})\n${CLI_USAGE_TEXT}`);
+  const known = ["parent", "verify", "submit", "state", "wake", "setup"];
+  if (!known.includes(command ?? "")) throw usageError(`Unsupported command: ${command ?? "(none)"}. Use one of: ${known.join(", ")}`);
+  const codexHome = "--codex-home";
+  const profile = loadProfile(profilePath);
   switch (command) {
-    case "parent": return { parent: codexParentFromRequest(required(args, "--client"), JSON.parse(option(args, "--meta") ?? "null")) };
-    case "verify": return { verified: true, thread: await verifyCodexParent(profile, parent(args)) };
+    case "parent": {
+      const flags = parseFlags(args, ["--client", "--meta"]);
+      let meta: unknown = null;
+      try { meta = JSON.parse(flags.get("--meta") ?? "null"); } catch { throw usageError("--meta must be valid JSON"); }
+      return { parent: codexParentFromRequest(required(flags, "--client"), meta) };
+    }
+    case "verify": return { verified: true, thread: await verifyCodexParent(profile, parent(parseFlags(args, ["--thread", codexHome]))) };
     case "submit": {
-      const target = parent(args);
-      const text = await readText(required(args, "--text-file"));
-      return await submitCodexParentAnswer(profile, target, z.uuid().parse(required(args, "--delivery")), text);
+      const flags = parseFlags(args, ["--thread", "--delivery", "--text-file", codexHome]);
+      const target = parent(flags);
+      const delivery = uuid(flags, "--delivery");
+      const text = await readText(required(flags, "--text-file"));
+      return await submitCodexParentAnswer(profile, target, delivery, text);
     }
     case "state": {
-      const target = parent(args);
-      const delivery = z.uuid().parse(required(args, "--delivery"));
+      const flags = parseFlags(args, ["--thread", "--delivery", codexHome]);
+      const target = parent(flags);
+      const delivery = uuid(flags, "--delivery");
       const wake = readCodexWakeResult(profile, delivery);
       return { state: codexHookDeliveryState(target.codex_home, target.thread_id, delivery, codexHookDirectory(profile)), ...(wake ? { wake } : {}) };
     }
     case "wake": {
-      const delay = option(args, "--delay-ms");
-      return { wake: await wakeCodexParentIfAsleep(profile, parent(args), z.uuid().parse(required(args, "--delivery")),
-        { delay_ms: delay === undefined ? 0 : z.coerce.number().int().min(0).parse(delay) }) };
+      const flags = parseFlags(args, ["--thread", "--delivery", "--delay-ms", codexHome]);
+      const delay = flags.get("--delay-ms");
+      const delayMs = delay === undefined ? 0 : Number(delay);
+      if (!Number.isInteger(delayMs) || delayMs < 0) throw usageError(`--delay-ms must be a non-negative integer: ${delay}`);
+      return { wake: await wakeCodexParentIfAsleep(profile, parent(flags), uuid(flags, "--delivery"), { delay_ms: delayMs }) };
     }
-    case "setup": {
-      const action = z.enum(["enable", "disable", "status"]).parse(args[0] ?? "status");
-      // Codexのhookが起動する入口は、hook directoryにある識別情報を読む。
+    default: {
+      const [action = "status", ...extra] = args;
+      if (!["enable", "disable", "status"].includes(action) || extra.length > 0) throw usageError(`setup takes one of: enable, disable, status (got: ${args.join(" ")})`);
+      // The Codex hook entry reads the product identity from the hook directory.
       const directory = codexHookDirectory(profile);
       fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
       fs.copyFileSync(profilePath, path.join(directory, "profile.json"));
-      return await configureCodexSteer(profile, action, { hook: fileURLToPath(new URL("./codex-hook.js", import.meta.url)) });
+      return await configureCodexSteer(profile, action as "enable" | "disable" | "status", { hook: fileURLToPath(new URL("./codex-hook.js", import.meta.url)) });
     }
-    default: throw Object.assign(new Error(`未対応のcommandです: ${command}`), { delivery_code: "CLI_USAGE" });
   }
 }
 
 if (isDirectExecution(import.meta.url)) {
   try {
+    if (helpRequested(process.argv.slice(2))) { process.stdout.write(CLI_USAGE_TEXT + "\n"); process.exit(0); }
     process.stdout.write(JSON.stringify({ ok: true, ...(await runCli(process.argv.slice(2)) as object) }) + "\n");
   } catch (error) {
     const value = error as { delivery_code?: string; code?: unknown; outcome_unknown?: boolean; message?: string };

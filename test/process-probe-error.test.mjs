@@ -63,7 +63,7 @@ for (const platform of ['linux', 'darwin', 'win32']) test(`process failures pres
       result = { status: 0, stdout: '[{"pid":123,"started_identity":"2026-11-03T09:00:00Z"}]' };
       assert.equal(m.readProcessIdentities([123])[0].pid, 123);
       result = { status: 0, stdout: 'not JSON PRIVATE' };
-      assert.throws(() => m.readProcessIdentities([123]), /Windowsのprocessの開始時刻を取得できません$/);
+      assert.throws(() => m.readProcessIdentities([123]), /Cannot get the Windows process start time$/);
     }
     const before = reads;
     assert.deepEqual(m.readProcessIdentities([]), []);

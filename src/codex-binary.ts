@@ -58,8 +58,8 @@ function resolveWindowsCodexShim(candidate: string): string {
     /* 下の明示エラーへ */
   }
   throw new ExecutableError(
-    `CODEX_BIN のnpm shimからWindows native codex.exeを解決できません: ${candidate}。` +
-      "@openai/codexを再インストールするか、CODEX_BINへcodex.exeを指定してください");
+    `Cannot resolve the Windows native codex.exe from the CODEX_BIN npm shim: ${candidate}.` +
+      "Reinstall @openai/codex or point CODEX_BIN at codex.exe");
 }
 
 /** 通常のCodex CLI。CODEX_BIN、~/.local/bin/codex、PATHの順に探す。 */
@@ -68,7 +68,7 @@ export function resolveCodexExecutable(): string | null {
   const fromEnv = process.env.CODEX_BIN;
   if (fromEnv) {
     if (isUsableAgentExecutableFile(fromEnv)) return resolveWindowsCodexShim(fromEnv);
-    throw new ExecutableError(`CODEX_BIN に指定された codex が存在しません: ${fromEnv}`);
+    throw new ExecutableError(`The codex given by CODEX_BIN does not exist: ${fromEnv}`);
   }
   const fallback = path.join(home, ".local", "bin", "codex");
   if (isUsableAgentExecutableFile(fallback)) return resolveWindowsCodexShim(fallback);
@@ -104,7 +104,7 @@ export function codexSpawnEnv(env: NodeJS.ProcessEnv = process.env, node = liveN
 
 function command(executable: string, args: string[]): string {
   const result = spawnSync(executable, args, { encoding: "utf8", timeout: 15_000, env: codexSpawnEnv(), windowsHide: true });
-  if (result.error || result.status !== 0) throw new SetupError("codex_steer_setup_failed", `${path.basename(executable)}を実行できません`);
+  if (result.error || result.status !== 0) throw new SetupError("codex_steer_setup_failed", `Cannot run ${path.basename(executable)}`);
   return result.stdout.trim();
 }
 
@@ -130,13 +130,13 @@ export function findDesktopBinary(): string {
     const result = spawnSync("/usr/libexec/PlistBuddy", ["-c", "Print:CFBundleIdentifier", path.join(app, "Contents", "Info.plist")], { encoding: "utf8", timeout: 5_000, windowsHide: true });
     return result.status === 0 && result.stdout.trim() === "com.openai.codex" ? [binary] : [];
   });
-  if (found.length !== 1) throw new SetupError("codex_desktop_not_identified", "Codex Desktopのインストール先を一つに特定できません");
+  if (found.length !== 1) throw new SetupError("codex_desktop_not_identified", "Cannot identify a single Codex Desktop install location");
   const binary = found[0];
   command("/usr/bin/codesign", ["--verify", "--strict", binary]);
   const version = command(binary, ["--version"]);
   const match = /codex-cli (\d+)\.(\d+)\.(\d+)/.exec(version);
   if (!match || (Number(match[1]) === 0 && Number(match[2]) < 154)) {
-    throw new SetupError("codex_version_unsupported", "SteerにはCodex CLI 0.154以上を同梱したCodex Desktopが必要です");
+    throw new SetupError("codex_version_unsupported", "Steer needs Codex Desktop bundling Codex CLI 0.154 or later");
   }
   return binary;
 }
@@ -152,7 +152,7 @@ export function findWindowsCodexCache(resources: string, cache: string): string 
       const file = path.join(cache, entry.name, name);
       return fs.existsSync(file) && digest(file) === expected[index];
     }));
-  if (found.length !== 1) throw new SetupError("codex_desktop_runtime_unavailable", "現在のCodex Desktopが展開した実行fileを特定できません。公式Desktopを起動してからsetupを再実行してください。");
+  if (found.length !== 1) throw new SetupError("codex_desktop_runtime_unavailable", "Cannot identify the executable the current Codex Desktop unpacked. Start the official Desktop and rerun setup.");
   return path.join(cache, found[0]!.name, "codex.exe");
 }
 
@@ -160,39 +160,39 @@ export function findWindowsCodexCache(resources: string, cache: string): string 
 export function findWindowsCodexBinary(): string {
   const resources = windowsPowerShellSync(`
 $packages = @(Get-AppxPackage -Name OpenAI.Codex)
-if ($packages.Count -ne 1) { throw '公式Codex Desktopを一つに特定できません' }
+if ($packages.Count -ne 1) { throw 'Cannot identify a single official Codex Desktop' }
 Join-Path $packages[0].InstallLocation 'app/resources'`,
-  () => new CodexDeliveryError("CODEX_WINDOWS_OPERATION_FAILED", "WindowsのSteer設定・接続情報を確認できません"));
+  () => new CodexDeliveryError("CODEX_WINDOWS_OPERATION_FAILED", "Cannot read the Windows Steer settings and connection info"));
   const value = findWindowsCodexCache(resources, path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"), "OpenAI", "Codex", "bin"));
   const result = spawnSync(value, ["--version"], { encoding: "utf8", windowsHide: true, timeout: 10_000 });
-  if (result.error || result.status !== 0) throw new SetupError("codex_binary_unavailable", "公式Codex Desktopの実行fileを起動できません。");
+  if (result.error || result.status !== 0) throw new SetupError("codex_binary_unavailable", "Cannot start the official Codex Desktop executable.");
   const match = /codex-cli (\d+)\.(\d+)\.(\d+)/.exec(result.stdout ?? "");
-  if (result.status !== 0 || !match || (Number(match[1]) === 0 && Number(match[2]) < 154)) throw new SetupError("codex_version_unsupported", "公式Codex Desktopの対応CLIを確認できません。");
+  if (result.status !== 0 || !match || (Number(match[1]) === 0 && Number(match[2]) < 154)) throw new SetupError("codex_version_unsupported", "Cannot confirm the CLI supported by the official Codex Desktop.");
   return value;
 }
 
 /** CLIが対応する最低版（公式キューとhookの取込み）。 */
 function assertSteerVersion(executable: string, subject: string): void {
   const result = spawnSync(executable, ["--version"], { encoding: "utf8", windowsHide: true, timeout: 15_000, env: codexSpawnEnv() });
-  if (result.error || result.status !== 0) throw new SetupError("codex_binary_unavailable", `${subject}を起動できません`);
+  if (result.error || result.status !== 0) throw new SetupError("codex_binary_unavailable", `Cannot start ${subject}`);
   const match = /codex-cli (\d+)\.(\d+)\.(\d+)/.exec(result.stdout ?? "");
   if (!match || (Number(match[1]) === 0 && Number(match[2]) < 154)) {
-    throw new SetupError("codex_version_unsupported", `Steerには公式キューとhookに対応するCodex CLI 0.154以上が必要です（${subject}）`);
+    throw new SetupError("codex_version_unsupported", `Steer needs Codex CLI 0.154 or later with the official queue and hooks (${subject})`);
   }
 }
 
 /** Linuxの公式Codex Desktop（deb・rpm）が同梱するCLI。 */
 export function findLinuxDesktopBinary(candidates = ["/usr/lib/chatgpt/resources/codex", "/opt/ChatGPT/resources/codex"]): string {
   const found = candidates.filter(file => fs.existsSync(file));
-  if (found.length !== 1) throw new SetupError("codex_desktop_not_identified", "Codex Desktopのインストール先を一つに特定できません");
-  assertSteerVersion(found[0], "Codex Desktopの同梱CLI");
+  if (found.length !== 1) throw new SetupError("codex_desktop_not_identified", "Cannot identify a single Codex Desktop install location");
+  assertSteerVersion(found[0], "The CLI bundled with Codex Desktop");
   return found[0];
 }
 
 /** Desktopの無い端末で使う、通常のCodex CLI。 */
 export function findCliBinary(resolve: () => string | null = resolveCodexExecutable): string {
   const binary = resolve();
-  if (!binary) throw new SetupError("codex_binary_unavailable", "Codex DesktopもCodex CLIも見つかりません");
+  if (!binary) throw new SetupError("codex_binary_unavailable", "Neither Codex Desktop nor Codex CLI was found");
   assertSteerVersion(binary, "Codex CLI");
   return binary;
 }
@@ -212,7 +212,8 @@ export function findSteerBinary(desktop: DesktopBinaryFinder = platformDesktopFi
   catch (desktopError) {
     try { return cli(); }
     catch (cliError) {
-      if (cliError instanceof SetupError && cliError.code === "codex_binary_unavailable" && desktopError instanceof SetupError) throw desktopError;
+      // Desktop not identified and no CLI: report the missing install. Any other Desktop failure (too old, broken) is more specific.
+      if (cliError instanceof SetupError && cliError.code === "codex_binary_unavailable" && desktopError instanceof SetupError && desktopError.code !== "codex_desktop_not_identified") throw desktopError;
       throw cliError;
     }
   }
@@ -230,8 +231,8 @@ export async function currentCodexDesktopBinary(
     binary = (options.find ?? (() => findSteerBinary()))();
   } catch (error) {
     throw new CodexDeliveryError("CODEX_DESKTOP_BINARY_MOVED",
-      `Codex Desktopの更新で ${config.binary} が無くなり、新しい場所も特定できません（${error instanceof Error ? error.message : String(error)}）。` +
-      `Codex Desktopを起動してから ${profile.codex_steer_command} を実行してください`);
+      `${config.binary} disappeared after a Codex Desktop update and the new location cannot be identified (${error instanceof Error ? error.message : String(error)}).` +
+      `Start Codex Desktop, then run ${profile.codex_steer_command}`);
   }
   writeHookJson(path.join(options.directory ?? codexHookDirectory(profile), "config.json"), { ...config, binary });
   return binary;

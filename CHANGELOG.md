@@ -1,3 +1,21 @@
+# Changelog
+
+## [Unreleased]
+
+## 0.6.1
+
+Usability fixes from the 0.6.0 pre-release review. No change to exported function signatures or to any programmatic error `code`.
+
+- **Docs.** README, README.ja and package metadata now cover the fourth native parent integration, Antigravity (`hooks.antigravity`, `mergeAntigravityParentHooks` / `removeAntigravityParentHooks`, `runAntigravityHookMain`, `antigravityParentFromRequest`, `prepareAntigravityDelivery`, `submitAntigravityParentAnswer`, channels with `kind: "antigravity"`). README.ja now matches README: `codex wake`, sleeping Codex conversations, `SessionStart` waiter re-arming, Architecture. `README.ja.md` is now published in the package. The dead architecture link was replaced with a relative path, and stale 0.5.1 and draft notes were removed from `docs/architecture`.
+- **CLI.** `--help` / `-h` print usage and exit 0. A call with no arguments prints usage and fails with `CLI_USAGE`. Unknown or misspelled options, bad UUIDs, invalid `--meta` JSON, bad `--delay-ms`, bad `setup` actions and unreadable profile or text files now fail with a clean `CLI_USAGE` message instead of a raw `ZodError`, `ENOENT` or `SyntaxError`. The profile file accepts `hooks.antigravity`, `channels` and `delivery_admission`.
+- **English messages.** All user-facing error messages (`SteerDeliveryError`, `SetupError` and the other error classes, and the CLI) are now English. The `code` identifiers are unchanged; match on `code`, not on message text.
+- **Codex binary.** With neither Codex Desktop nor Codex CLI installed, `findSteerBinary()` now reports `codex_binary_unavailable` instead of `codex_desktop_not_identified`. A Desktop that is installed but unusable still reports its own, more specific error.
+- `codex_steer_configuration_conflict` now names the `CODEX_HOME` where Steer is already enabled.
+
+## 0.6.0
+
+Adds Antigravity as the fourth native parent: hook registration in `~/.gemini/config/hooks.json`, call-digest correlation of MCP calls (eager and lazy `call_mcp_tool`), delivery through `PreInvocation` / `Stop` hooks, wake with `agy --conversation <id> -p`, and channels with `kind: "antigravity"`. Adds `aiterm-steer-delivery codex wake` and the Codex sleeping-conversation watcher.
+
 ## 0.5.5 (2026-11-28)
 
 - Narrows 0.5.4, which stopped delivering answers to non-interactive Claude parents altogether. When `CLAUDE_CODE_ENTRYPOINT` is `sdk-cli`, `sdk-ts` or `sdk-py` (`claude -p`, Agent SDK, Aiterm/BellTeam stream-json seats), `runClaudeChannelWaiter` no longer waits: it claims the text already pending once, emits it and returns 2, or returns 0 when nothing is pending. The hook therefore never holds a turn or an interrupt, and answers arrive at the next PostToolUse / Stop / SessionStart hook. Interactive behaviour is unchanged. 0.5.4 is superseded; do not use it.
@@ -9,10 +27,6 @@
 ## 0.5.2 (2026-11-03)
 
 - Preserve safe OS failure details for process reads without exposing command lines or output.
-
-# Changelog
-
-## Unreleased
 
 ## 0.5.1
 

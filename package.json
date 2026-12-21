@@ -1,7 +1,7 @@
 {
   "name": "aiterm-steer-delivery",
-  "version": "0.6.0",
-  "description": "Aiterm's steer delivery as a library: deliver text to the parent AI session that called your MCP tool — steered into the running turn when it is busy, delivered normally when it is idle. Codex (official queue + sync hooks), Claude Code (asyncRewake hooks), Cursor (hooks + background receiver).",
+  "version": "0.6.1",
+  "description": "Aiterm's steer delivery as a library: deliver text to the parent AI session that called your MCP tool — steered into the running turn when it is busy, delivered normally when it is idle. Codex (official queue + sync hooks), Claude Code (asyncRewake hooks), Cursor (hooks + background receiver), Antigravity (hooks + agy wake).",
   "type": "module",
   "license": "MIT",
   "author": {
@@ -19,6 +19,7 @@
     "codex",
     "claude-code",
     "cursor",
+    "antigravity",
     "steer",
     "hooks",
     "aiterm",
@@ -43,6 +44,7 @@
     "dist/**/*.js",
     "dist/**/*.d.ts",
     "README.md",
+    "README.ja.md",
     "CHANGELOG.md",
     "LICENSE"
   ],

@@ -27,7 +27,7 @@ export function readCodexHookConfig(profile: ProductProfile, directory = codexHo
   try { return codexHookConfigSchema(profile).parse(JSON.parse(fs.readFileSync(path.join(directory, "config.json"), "utf8"))); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw new CodexDeliveryError("CODEX_HOOK_CONFIG_INVALID", `${profile.display_name}のCodex hook設定を読めません`);
+    throw new CodexDeliveryError("CODEX_HOOK_CONFIG_INVALID", `Cannot read the Codex hook settings of ${profile.display_name}`);
   }
 }
 export function codexInputDirectory(root: string, home: string, thread: string): string {
@@ -48,7 +48,7 @@ export function registerCodexHookInput(home: string, thread: string, id: string,
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     // 記録が在るのは、送っている最中・受け付けた後・受け付けたか分からない送信の後。この呼び出しでは何も送っていない。
-    throw new CodexDeliveryError("CODEX_DELIVERY_DUPLICATE", "同じ配送IDの所有記録がすでにあります。本文は送っていません");
+    throw new CodexDeliveryError("CODEX_DELIVERY_DUPLICATE", "An ownership record for the same delivery ID already exists. The text was not sent");
   }
 }
 /** 公式キューへ入らなかった配送の所有記録を消す。呼ぶのは、その記録を書いた送信だけ。 */
@@ -73,33 +73,33 @@ export function codexHookDeliveryState(home: string, thread: string, id: string,
   if (value.state === "unknown") return "unknown";
   if (value.state === "deleting") return processIsRunning(value.pid, value.started_identity) ? "sending" : "unknown";
   if (["emitted", "not_in_queue"].includes(value.state)) return null;
-  throw new CodexDeliveryError("CODEX_HOOK_STATE_INVALID", "hookの配送状態を読めません");
+  throw new CodexDeliveryError("CODEX_HOOK_STATE_INVALID", "Cannot read the hook delivery state");
 }
 
 export function ownedCodexHooks(profile: ProductProfile, response: any, command: string, file: string): any[] {
   const rows = response?.data;
   if (!Array.isArray(rows) || rows.length !== 1 || !Array.isArray(rows[0]?.hooks) || rows[0]?.errors?.length) {
-    throw new CodexDeliveryError("CODEX_HOOK_UNAVAILABLE", "公式APIでCodexのhook設定を読めません");
+    throw new CodexDeliveryError("CODEX_HOOK_UNAVAILABLE", "Cannot read the Codex hook settings through the official API");
   }
   const source = fs.realpathSync(file);
   const owned = rows[0].hooks.filter((hook: any) => hook.command === command && hook.sourcePath === source);
   for (const event of ["postToolUse", "stop"]) {
     const matches = owned.filter((hook: any) => hook.eventName === event);
     if (matches.length !== 1 || matches[0].async || matches[0].handlerType !== "command") {
-      throw new CodexDeliveryError("CODEX_HOOK_UNAVAILABLE", `${profile.display_name}の同期hook登録を確認できません`);
+      throw new CodexDeliveryError("CODEX_HOOK_UNAVAILABLE", `Cannot confirm the synchronous hook registration of ${profile.display_name}`);
     }
   }
-  if (owned.length !== 2) throw new CodexDeliveryError("CODEX_HOOK_UNAVAILABLE", `${profile.display_name}のhook登録が重複しています`);
+  if (owned.length !== 2) throw new CodexDeliveryError("CODEX_HOOK_UNAVAILABLE", `The hook registration of ${profile.display_name} is duplicated`);
   return owned;
 }
 export function assertCodexHooksReady(profile: ProductProfile, response: any, command: string, file: string): void {
   if (ownedCodexHooks(profile, response, command, file).some(hook => !hook.enabled || !["trusted", "managed"].includes(hook.trustStatus))) {
-    throw new CodexDeliveryError("CODEX_HOOK_UNTRUSTED", `${profile.display_name}のCodex hookが無効または未承認です。${profile.setup_command}を実行してください`);
+    throw new CodexDeliveryError("CODEX_HOOK_UNTRUSTED", `The Codex hook of ${profile.display_name} is disabled or untrusted. Run ${profile.setup_command}`);
   }
 }
 export function assertCodexHookParentCurrent(profile: ProductProfile, config: CodexHookConfig, rows?: RuntimeProcess[], pid = process.pid): void {
   try { fs.accessSync(config.node, fs.constants.X_OK); fs.accessSync(config.hook, fs.constants.R_OK); }
-  catch { throw new CodexDeliveryError("CODEX_HOOK_RUNTIME_UNAVAILABLE", `Codex親hookの実行ファイルを確認できません。${profile.setup_command}を実行してください`); }
+  catch { throw new CodexDeliveryError("CODEX_HOOK_RUNTIME_UNAVAILABLE", `Cannot confirm the Codex parent hook executable. Run ${profile.setup_command}`); }
   if (!config.stale_processes.length) return;
   // 見るのは、このhookの先祖だけ。全processの一覧は取らない。
   const processes = new Map((rows ?? readProcessLineage(pid, 32)).map(row => [row.pid, row]));
@@ -108,7 +108,7 @@ export function assertCodexHookParentCurrent(profile: ProductProfile, config: Co
   while (current && !seen.has(current.pid)) {
     seen.add(current.pid);
     if (config.stale_processes.some(stale => stale.pid === current!.pid && stale.started_identity === current!.started_identity)) {
-      throw new CodexDeliveryError("CODEX_STEER_RESTART_REQUIRED", "親のCodexはhookの導入前から動いています。完全終了して再起動してください");
+      throw new CodexDeliveryError("CODEX_STEER_RESTART_REQUIRED", "The parent Codex was already running before the hook was installed. Quit it completely and restart it");
     }
     current = processes.get(current.parent_pid);
   }
