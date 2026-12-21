@@ -7,7 +7,9 @@ import { liveNodeExecutable, resolveAntigravityCli, wakeAntigravityConversation,
 import { resolveAbsoluteOnPath } from '../dist/executable-path.js';
 import { CODEX_DESKTOP_APP_REQUIREMENT, CODEX_DESKTOP_BINARY_REQUIREMENT } from '../dist/codex-binary.js';
 
-const fresh = t => { const root = realpathSync(mkdtempSync(join(tmpdir(), 'steer-sec-'))); t.after(() => rmSync(root, { recursive: true, force: true })); return root; };
+const EXE = process.platform === 'win32' ? '.exe' : ''; // Windows only runs files with an executable extension
+// Leave the directory first: Windows cannot delete the current directory (EBUSY), and t.after hooks may run in either order.
+const fresh = t => { const root = realpathSync(mkdtempSync(join(tmpdir(), 'steer-sec-'))); t.after(() => { if (process.cwd().startsWith(root)) process.chdir(tmpdir()); rmSync(root, { recursive: true, force: true }); }); return root; };
 const plant = (dir, name) => { mkdirSync(dir, { recursive: true }); const file = join(dir, name); writeFileSync(file, '#!/bin/sh\nexit 0\n'); chmodSync(file, 0o755); return file; };
 const inCwd = (t, dir) => { const before = process.cwd(); process.chdir(dir); t.after(() => process.chdir(before)); };
 const env = (t, values) => { const saved = {}; for (const [key, value] of Object.entries(values)) { saved[key] = process.env[key]; if (value === undefined) delete process.env[key]; else process.env[key] = value; }
@@ -16,7 +18,7 @@ const env = (t, values) => { const saved = {}; for (const [key, value] of Object
 // ---- SEC-267 ----
 test('SEC-267: the lookup skips empty and relative PATH entries and never reads the current directory', t => {
   const root = fresh(t), bin = join(root, 'bin');
-  plant(root, 'tool'); const real = plant(bin, 'tool');
+  plant(root, 'tool' + EXE); const real = plant(bin, 'tool' + EXE);
   inCwd(t, root);
   assert.equal(resolveAbsoluteOnPath('tool', { pathValue: ['', '.', 'bin', root.slice(0, 0)].join(delimiter) }), null);
   assert.equal(resolveAbsoluteOnPath('tool', { pathValue: ['', '.', 'bin', bin].join(delimiter) }), real);
@@ -36,30 +38,30 @@ test('SEC-267: Windows order is .exe .com .cmd .bat, Path is case-insensitive, d
 
 test('SEC-267: agy is resolved to an absolute path; a planted agy in the current directory or a relative PATH is never used', async t => {
   const root = fresh(t), bin = join(root, 'bin'), home = join(root, 'home');
-  plant(root, 'agy'); inCwd(t, root);
-  for (const envPath of ['', '.', ['', '.', 'bin'].join(delimiter)]) assert.equal(resolveAntigravityCli({ home, platform: 'linux', envPath }), null);
-  const real = plant(bin, 'agy');
-  assert.equal(resolveAntigravityCli({ home, platform: 'linux', envPath: ['.', bin].join(delimiter) }), real);
+  plant(root, 'agy' + EXE); inCwd(t, root);
+  for (const envPath of ['', '.', ['', '.', 'bin'].join(delimiter)]) assert.equal(resolveAntigravityCli({ home, platform: process.platform, envPath }), null);
+  const real = plant(bin, 'agy' + EXE);
+  assert.equal(resolveAntigravityCli({ home, platform: process.platform, envPath: ['.', bin].join(delimiter) }), real);
   env(t, { PATH: '.', HOME: home });
   await assert.rejects(wakeAntigravityConversation('00000000-0000-4000-8000-000000000001', { env: {} }), error => error.delivery_code === 'ANTIGRAVITY_CLI_UNAVAILABLE' && error.outcome_unknown === false);
 });
 
 test('SEC-267: node is never the bare name; a missing runtime stops with node_runtime_unavailable', t => {
   const root = fresh(t), bin = join(root, 'bin');
-  plant(root, 'node'); inCwd(t, root);
+  plant(root, 'node' + EXE); inCwd(t, root);
   const gone = join(root, 'missing', 'node');
-  assert.throws(() => liveNodeExecutable(gone, file => file.startsWith(root) && !file.startsWith(gone), { PATH: ['', '.', 'bin'].join(delimiter) }, 'linux'), error => error.code === 'node_runtime_unavailable');
-  const real = plant(bin, 'node');
-  assert.equal(liveNodeExecutable(gone, file => file === real, { PATH: ['.', bin].join(delimiter) }, 'linux'), real);
+  assert.throws(() => liveNodeExecutable(gone, file => file.startsWith(root) && !file.startsWith(gone), { PATH: ['', '.', 'bin'].join(delimiter) }, process.platform), error => error.code === 'node_runtime_unavailable');
+  const real = plant(bin, 'node' + EXE);
+  assert.equal(liveNodeExecutable(gone, file => file === real, { PATH: ['.', bin].join(delimiter) }, process.platform), real);
   assert.equal(liveNodeExecutable(), process.execPath);
 });
 
 test('SEC-267: codex is found only in absolute PATH directories', t => {
   const root = fresh(t), bin = join(root, 'bin');
-  plant(root, 'codex'); inCwd(t, root);
+  plant(root, 'codex' + EXE); inCwd(t, root);
   env(t, { CODEX_BIN: undefined, HOME: join(root, 'home'), PATH: ['', '.', 'bin'].join(delimiter) });
   assert.equal(resolveCodexExecutable(), null);
-  const real = plant(bin, 'codex');
+  const real = plant(bin, 'codex' + EXE);
   process.env.PATH = ['.', bin].join(delimiter);
   assert.equal(resolveCodexExecutable(), real);
 });
