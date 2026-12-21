@@ -1,28 +1,27 @@
 {
-  "graphviz": "16.1.0",
+  "graphviz": "2.42.4",
   "results": [
     {
       "file": "channel.dot",
-      "width": 1500,
-      "height": 1096,
+      "width": 1650,
+      "height": 1259,
       "svg": true,
       "png": true
     },
     {
       "file": "steer-receivers.dot",
-      "width": 2791,
-      "height": 760,
+      "width": 2769,
+      "height": 918,
       "svg": true,
       "png": true
     },
     {
       "file": "steer-setup-runtime.dot",
-      "width": 2523,
-      "height": 960,
+      "width": 2612,
+      "height": 970,
       "svg": true,
       "png": true
     }
   ],
-  "selfCheck": "passed",
-  "renderer_note": "steer-receivers re-rendered 2026-11-28 with @viz-js/viz (Graphviz WASM) + resvg because dot was not installed; other entries are from graphviz 16.1.0"
+  "selfCheck": "passed"
 }

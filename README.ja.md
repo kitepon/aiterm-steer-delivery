@@ -217,7 +217,7 @@ raw投稿には同じ接続上の受付票がありません。`accepted`はUser
 
 ## エラーと配送の状態
 
-配送のエラーは `SteerDeliveryError`（`CodexDeliveryError`、`ClaudeDeliveryError`、`CursorDeliveryError`、`ChannelError`）で、次を持ちます。
+配送のエラーは `SteerDeliveryError`（`CodexDeliveryError`、`ClaudeDeliveryError`、`CursorDeliveryError`、`AntigravityDeliveryError`、`ChannelError`、`DeliveryAdmissionError`）で、次を持ちます。
 
 - `delivery_code`: 理由を表す決まった文字列。例: `CLAUDE_PARENT_HOOK_UNAVAILABLE`、`CHANNEL_CLOSED`
 - `outcome_unknown`: 親に届いたかどうか分からない時に `true`。自動で再送しないでください。
@@ -274,4 +274,4 @@ CI は Ubuntu、macOS、Windows で試験します。`v<version>` のタグを p
 
 ## アーキテクチャ
 
-[製品の境界とソース索引](docs/architecture/README.md)。
+[アーキテクチャの概要、ソースの対応表、製品の境界](docs/architecture/README.md)。

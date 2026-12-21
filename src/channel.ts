@@ -15,6 +15,7 @@ import { writeJson0600 } from "./files.js";
 import { hookOwnerProcess, processExists, processIsRunning, readProcessIdentities, readProcessLineage } from "./process.js";
 import { antigravityHookRoot, channelRoot, type ProductProfile } from "./profile.js";
 import { SteerDeliveryError } from "./errors.js";
+import { DeliveryAdmissionError, withDeliveryEffect } from "./delivery-effect.js";
 import { liveNodeExecutable } from "./setup-node.js";
 import { submitCodexParentAnswer, type CodexParent, type CodexReceiverRuntime } from "./codex-receiver.js";
 import type { ClaudeParent } from "./claude-receiver.js";
@@ -142,14 +143,19 @@ export async function sendToChannel(profile: ProductProfile, channelId: string, 
   const name = `${Date.now().toString().padStart(15, "0")}-${(sendSequence++).toString().padStart(9, "0")}-${deliveryId}.json`;
   const item: Item = { delivery_id: deliveryId, text, at: new Date().toISOString() };
   // 受け口に途中のファイルを見せない。一時名で書いてから受信箱へ移す。
-  const temporary = path.join(dir, `.${deliveryId}.${randomUUID()}.tmp`);
-  fs.writeFileSync(temporary, JSON.stringify(item) + "\n", { flag: "wx", mode: 0o600 });
-  try { fs.linkSync(temporary, path.join(dir, "inbox", name)); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new ChannelError("CHANNEL_DELIVERY_DUPLICATE", "The text with the same delivery ID is already in the inbox");
-    throw error;
-  } finally { fs.rmSync(temporary, { force: true }); }
-  if (channel.kind === "antigravity") await wakeIdleAntigravityChannel(profile, channel);
+  const enqueue = () => {
+    const temporary = path.join(dir, `.${deliveryId}.${randomUUID()}.tmp`);
+    fs.writeFileSync(temporary, JSON.stringify(item) + "\n", { flag: "wx", mode: 0o600 });
+    try { fs.linkSync(temporary, path.join(dir, "inbox", name)); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new ChannelError("CHANNEL_DELIVERY_DUPLICATE", "The text with the same delivery ID is already in the inbox");
+      throw error;
+    } finally { fs.rmSync(temporary, { force: true }); }
+  };
+  if (channel.kind === "antigravity") {
+    await withDeliveryEffect(profile, { vendor: "antigravity", stage: "queue", delivery_ids: [deliveryId], endpoint: { kind: "antigravity", channel_id: channelId } }, enqueue);
+    await wakeIdleAntigravityChannel(profile, channel, deliveryId);
+  } else enqueue();
   return { state: "queued", queued_submission_id: null };
 }
 
@@ -191,7 +197,7 @@ export function withdrawFromChannel(profile: ProductProfile, channelId: string, 
   return true;
 }
 
-type Claimed = { channel_id: string; item: Item; claim: string; dir: string };
+type Claimed = { channel_id: string; item: Item; claim: string; dir: string; name: string };
 
 /**
  * 受信箱から取った本文と同じ配送IDが、すでに親へ出ているか。出し終えた記録（emitted）はclaimを消す前に書くので、
@@ -220,7 +226,7 @@ function claimPending(profile: ProductProfile, channelId: string, by: string, li
     if (alreadyEmitted(dir, item.delivery_id)) { fs.rmSync(claim, { force: true }); continue; }
     identity ??= processIdentity(process.pid) ?? "unknown";
     writeJson0600(claim, { ...item, state: "sending", by, pid: process.pid, started_identity: identity });
-    claimed.push({ channel_id: channelId, item, claim, dir });
+    claimed.push({ channel_id: channelId, item, claim, dir, name });
   }
   return claimed;
 }
@@ -233,6 +239,14 @@ function settle(entries: Claimed[], by: string, state: "emitted" | "unknown"): v
     } else {
       writeJson0600(entry.claim, { ...entry.item, state: "unknown", by });
     }
+  }
+}
+
+/** Puts claimed text back in the inbox under its original name so channelDeliveryState reads "queued" again. */
+function restoreClaimed(entries: Claimed[]): void {
+  for (const entry of entries) {
+    writeJson0600(path.join(entry.dir, "inbox", entry.name), entry.item);
+    fs.rmSync(entry.claim, { force: true });
   }
 }
 
@@ -482,6 +496,8 @@ export type ChannelReceiveResult =
  */
 export async function receiveFromChannel(profile: ProductProfile, channelId: string,
   options: { wait_ms?: number; poll_ms?: number; emit?: (result: ChannelReceiveResult) => Promise<void> | void } = {}): Promise<ChannelReceiveResult> {
+  // The background receiver prints the text itself; there is no native input port to admit it through.
+  if (profile.delivery_admission) throw new DeliveryAdmissionError("DELIVERY_ADMISSION_UNSUPPORTED", "The channel input execution port is not connected");
   readChannel(profile, channelId);
   const deadline = Date.now() + (options.wait_ms ?? 86_400_000);
   const emit = options.emit ?? (() => undefined);
@@ -568,26 +584,40 @@ function antigravityChannelConversationId(profile: ProductProfile, channel: Chan
 export async function takeAntigravityChannelTexts(profile: ProductProfile, conversationId: string): Promise<string[]> {
   const root = channelRoot(profile);
   if (!fs.existsSync(root)) return [];
-  const texts: string[] = [];
+  const claimed: Claimed[] = [];
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory() || !uuid.safeParse(entry.name).success || channelClosed(profile, entry.name)) continue;
     let channel: Channel;
     try { channel = readChannel(profile, entry.name); } catch { continue; }
     if (channel.kind !== "antigravity" || antigravityChannelConversationId(profile, channel) !== conversationId) continue;
-    const claimed = claimPending(profile, channel.channel_id, "antigravity_hook");
-    if (!claimed.length) continue;
-    await emitClaimed(claimed, "antigravity_hook", () => undefined);
-    texts.push(...claimed.map(entry => entry.item.text));
+    claimed.push(...claimPending(profile, channel.channel_id, "antigravity_hook"));
   }
-  return texts;
+  if (!claimed.length) return [];
+  // Arrival order across every open channel of the conversation, then one admission for the whole batch.
+  claimed.sort((left, right) => left.item.at < right.item.at ? -1 : left.item.at > right.item.at ? 1 : 0);
+  try {
+    await withDeliveryEffect(profile, { vendor: "antigravity", stage: "emit", delivery_ids: claimed.map(entry => entry.item.delivery_id),
+      endpoint: { kind: "antigravity", conversation_id: conversationId }, native_context: { conversation_id: conversationId } }, () => undefined);
+  } catch (error) {
+    // Refused before anything was issued: the text is still queued, so put it back for the next hook.
+    if ((error as { outcome_unknown?: unknown } | null)?.outcome_unknown === false) restoreClaimed(claimed);
+    else settle(claimed, "antigravity_hook", "unknown");
+    throw error;
+  }
+  settle(claimed, "antigravity_hook", "emitted");
+  return claimed.map(entry => entry.item.text);
 }
 
 /**
  * 本文を受信箱に置いた後、結合済みで眠っている（turnの途中でない）antigravity channelの会話を一度起こす。
  * 起こせなくても本文は受信箱に残り、次のPreInvocationで届く。そのため失敗は送信の失敗にしない。
  */
-async function wakeIdleAntigravityChannel(profile: ProductProfile, channel: Channel): Promise<void> {
+async function wakeIdleAntigravityChannel(profile: ProductProfile, channel: Channel, deliveryId: string): Promise<void> {
   const conv = antigravityChannelConversationId(profile, channel);
   if (!conv || antigravityConversationActive(antigravityHookRoot(profile), conv)) return;
-  try { await wakeAntigravityConversation(conv); } catch { /* 本文は受信箱に残る */ }
+  try {
+    // A refused wake never starts agy; the admitted queued text stays in the inbox for the next PreInvocation.
+    await withDeliveryEffect(profile, { vendor: "antigravity", stage: "wake", delivery_ids: [deliveryId],
+      endpoint: { kind: "antigravity", channel_id: channel.channel_id }, native_context: { conversation_id: conv } }, () => wakeAntigravityConversation(conv));
+  } catch { /* 本文は受信箱に残る */ }
 }

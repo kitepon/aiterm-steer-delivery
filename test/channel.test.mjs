@@ -72,10 +72,10 @@ test('Claudeは会話ごとに待機を1つだけ張り、2通目以降も次の
   const root = fresh(t), p = profile(root), session = randomUUID();
   const channel = openChannel(p, claudeParent(root, session));
   const out = [];
-  const waiter = runClaudeChannelWaiter(p, { session_id: session }, text => { out.push(text); }, { poll_ms: 10 });
+  const waiter = runClaudeChannelWaiter(p, { session_id: session }, text => { out.push(text); }, { env: {}, poll_ms: 10 });
   await new Promise(r => setTimeout(r, 50));
   // 生きている待機があれば、別のhookは待たずに終わる。
-  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, () => assert.fail('二重の待機'), { poll_ms: 10 }), 0);
+  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, () => assert.fail('二重の待機'), { env: {}, poll_ms: 10 }), 0);
   const id = randomUUID();
   await sendToChannel(p, channel.channel_id, id, 'roomの発言');
   assert.equal(await waiter, 2);
@@ -83,7 +83,7 @@ test('Claudeは会話ごとに待機を1つだけ張り、2通目以降も次の
   assert.equal(channelDeliveryState(p, channel.channel_id, id), 'emitted');
   // turn終了（Stop）で張り直した待機が次を受け取る。
   await sendToChannel(p, channel.channel_id, randomUUID(), '二通目');
-  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, text => { out.push(text); }, { poll_ms: 10 }), 2);
+  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, text => { out.push(text); }, { env: {}, poll_ms: 10 }), 2);
   assert.deepEqual(out, ['roomの発言', '二通目']);
 });
 
@@ -103,11 +103,11 @@ test('Claudeが起動し直して同じ会話を再開した後も、前のproce
   await sendToChannel(p, channel.channel_id, before, '起動し直す前から残っていた答え');
   const out = [];
   // 今のhookを起こしたprocessは生きている（この試験のprocessを、そのprocessとして渡す）。
-  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, text => { out.push(text); }, { poll_ms: 10, owner: self() }), 2);
+  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, text => { out.push(text); }, { env: {}, poll_ms: 10, owner: self() }), 2);
   assert.deepEqual(out, ['起動し直す前から残っていた答え']);
   assert.equal(channelDeliveryState(p, channel.channel_id, before), 'emitted');
   // 次の待機は、後から届く本文も待って受け取る（すぐには終わらない）。
-  const waiter = runClaudeChannelWaiter(p, { session_id: session }, text => { out.push(text); }, { poll_ms: 10, owner: self() });
+  const waiter = runClaudeChannelWaiter(p, { session_id: session }, text => { out.push(text); }, { env: {}, poll_ms: 10, owner: self() });
   await new Promise(r => setTimeout(r, 80));
   await sendToChannel(p, channel.channel_id, after, '起動し直した後に届いた答え');
   assert.equal(await waiter, 2);
@@ -124,7 +124,7 @@ test('Claudeが起動し直して同じ会話を再開した後も、前のproce
   await sendToChannel(p, current.channel_id, randomUUID(), '3通目（新しいchannelへ）');
   await sendToChannel(p, other.channel_id, elsewhere, '別の会話へ');
   out.length = 0;
-  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, text => { out.push(text); }, { poll_ms: 10, owner: self() }), 2);
+  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, text => { out.push(text); }, { env: {}, poll_ms: 10, owner: self() }), 2);
   assert.deepEqual(out, ['1通目（新しいchannelへ）\n\n2通目（古いchannelへ）\n\n3通目（新しいchannelへ）']);
   assert.equal(channelDeliveryState(p, other.channel_id, elsewhere), 'queued');
 });
@@ -136,7 +136,7 @@ test('hookを起こしたClaude processが居なくなっていたら、本文�
   const id = randomUUID();
   await sendToChannel(p, channel.channel_id, id, '取らない');
   const gone = { pid: process.pid, started_identity: '居ないprocessの開始時刻' };
-  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, () => assert.fail('出す先が居ない'), { poll_ms: 10, owner: gone }), 0);
+  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, () => assert.fail('出す先が居ない'), { env: {}, poll_ms: 10, owner: gone }), 0);
   assert.equal(channelDeliveryState(p, channel.channel_id, id), 'queued');
 });
 
@@ -145,12 +145,12 @@ test('hookを起こしたprocessを確かめられない時は、channelを開�
   const dead = openChannel(p, deadClaudeParent(root, session));
   const id = randomUUID();
   await sendToChannel(p, dead.channel_id, id, '取らない');
-  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, () => assert.fail('依頼元が居ない'), { poll_ms: 10, owner: null }), 0);
+  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, () => assert.fail('依頼元が居ない'), { env: {}, poll_ms: 10, owner: null }), 0);
   assert.equal(channelDeliveryState(p, dead.channel_id, id), 'queued');
   // 生きているprocessが開いたchannelが1つでもあれば、今までどおり待って受け取る。
   openChannel(p, claudeParent(root, session));
   const out = [];
-  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, text => { out.push(text); }, { poll_ms: 10, owner: null }), 2);
+  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, text => { out.push(text); }, { env: {}, poll_ms: 10, owner: null }), 2);
   assert.deepEqual(out, ['取らない']);
 });
 
@@ -159,20 +159,20 @@ test('Claudeの出力に失敗した本文はunknownとして残し、再送し�
   const channel = openChannel(p, claudeParent(root, session));
   const id = randomUUID();
   await sendToChannel(p, channel.channel_id, id, '失敗する');
-  await assert.rejects(runClaudeChannelWaiter(p, { session_id: session }, () => { throw new Error('EPIPE'); }, { poll_ms: 10 }), /EPIPE/);
+  await assert.rejects(runClaudeChannelWaiter(p, { session_id: session }, () => { throw new Error('EPIPE'); }, { env: {}, poll_ms: 10 }), /EPIPE/);
   assert.equal(channelDeliveryState(p, channel.channel_id, id), 'unknown');
-  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, () => assert.fail('再送'), { wait_ms: 30, poll_ms: 10 }), 0);
+  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, () => assert.fail('再送'), { env: {}, wait_ms: 30, poll_ms: 10 }), 0);
 });
 
 test('Claudeの期限では案内文で親を起こし、SessionEndでchannelを閉じる', async t => {
   const root = fresh(t), p = { ...profile(root), channels: { claude_expiry_notice: '受信を張り直してください' } }, session = randomUUID();
   const channel = openChannel(p, claudeParent(root, session));
   const out = [];
-  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, text => { out.push(text); }, { wait_ms: 20, poll_ms: 10 }), 2);
+  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, text => { out.push(text); }, { env: {}, wait_ms: 20, poll_ms: 10 }), 2);
   assert.deepEqual(out, ['受信を張り直してください']);
   closeClaudeSessionChannels(p, { session_id: session });
   await assert.rejects(sendToChannel(p, channel.channel_id, randomUUID(), 'x'), /CHANNEL_CLOSED/);
-  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, () => assert.fail('閉じた会話'), { poll_ms: 10 }), 0);
+  assert.equal(await runClaudeChannelWaiter(p, { session_id: session }, () => assert.fail('閉じた会話'), { env: {}, poll_ms: 10 }), 0);
 });
 
 test('Cursorはtool結果の印で会話へ結び、次のtool返りで差し込む。hookが取った本文は背景受信で重複しない', async t => {

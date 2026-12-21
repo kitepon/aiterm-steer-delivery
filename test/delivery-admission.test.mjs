@@ -7,7 +7,11 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { withDeliveryEffect, DeliveryAdmissionError, serializeWakeProfile,
   submitCodexParentAnswer, prepareCursorDelivery, submitCursorParentAnswer, runCursorReceive,
-  handleCursorHook, submitClaudeParentAnswer, runClaudeResultHook } from '../dist/index.js';
+  handleCursorHook, submitClaudeParentAnswer, runClaudeResultHook,
+  openChannel, sendToChannel, channelDeliveryState, takeAntigravityChannelTexts, receiveFromChannel, handleAntigravityHook,
+  antigravityHookRoot, prepareAntigravityDelivery, submitAntigravityParentAnswer } from '../dist/index.js';
+import { readdirSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 
 const ID = '00000000-0000-4000-8000-000000000001', THREAD = '00000000-0000-4000-8000-000000000002';
 const effect = { delivery_ids: [ID], stage: 'emit', vendor: 'codex', endpoint: { thread_id: THREAD } };
@@ -152,4 +156,91 @@ test('guarded Claude main never turns an admission failure into the exit-2 resum
     await runClaudeHookMain({delivery_admission:{required:true},channels:{}},${JSON.stringify(root)});`);
   const result = spawnSync(process.execPath, [script], { input: JSON.stringify({ hook_event_name: 'PostToolUse' }), encoding: 'utf8' });
   assert.equal(result.status, 1); assert.equal(result.stdout, '');
+});
+
+// ---- Antigravity (ADR 0001: queue / wake / emit) ----
+const agyProfile = (root, run) => ({ ...profile({ required: true, run }), id: 'agy', display_name: 'agy', dispatch_tools: ['call_send'],
+  state_root: () => join(root, 'state'), config_root: () => join(root, 'config'),
+  hooks: { codex: 'c', claude: 'c', cursor: 'c', antigravity: 'a' }, codex_client_name: 'agy', codex_hook_schema: 'agy.v1', backup_suffix: '.agy', channels: {} });
+const refuseStage = stage => async (effect, action) => { if (effect.stage === stage) throw new DeliveryAdmissionError('DELIVERY_ADMISSION_REFUSED', 'refused'); return action(); };
+const hookEvent = (name, conv) => JSON.stringify({ hookEventName: name, conversationId: conv });
+const noAgy = t => { const saved = process.env.PATH; process.env.PATH = ''; t.after(() => { process.env.PATH = saved; }); };
+
+test('Antigravity channel: queue is admitted before the inbox write; a refusal leaves nothing queued', async t => {
+  noAgy(t);
+  const root = fresh(t), seen = [];
+  const p = agyProfile(root, async (effect, action) => { seen.push(effect.stage); return refuseStage('queue')(effect, action); });
+  const channel = openChannel(p, { kind: 'antigravity', conversation_id: randomUUID() });
+  const id = randomUUID();
+  await assert.rejects(sendToChannel(p, channel.channel_id, id, 'text'), refused);
+  assert.deepEqual(seen, ['queue']);
+  assert.equal(channelDeliveryState(p, channel.channel_id, id), null);
+});
+
+test('Antigravity channel: a refused wake keeps the admitted queued text and never starts agy', async t => {
+  noAgy(t);
+  const root = fresh(t), seen = [];
+  const p = agyProfile(root, async (effect, action) => { seen.push(effect.stage); return refuseStage('wake')(effect, action); });
+  const conv = randomUUID();
+  const channel = openChannel(p, { kind: 'antigravity', conversation_id: conv });
+  const id = randomUUID();
+  assert.deepEqual(await sendToChannel(p, channel.channel_id, id, 'text'), { state: 'queued', queued_submission_id: null });
+  assert.deepEqual(seen, ['queue', 'wake']);
+  assert.equal(channelDeliveryState(p, channel.channel_id, id), 'queued');
+});
+
+test('Antigravity channel: a refused emit puts every claimed text back under its inbox name and the state stays queued', async t => {
+  noAgy(t);
+  const root = fresh(t); let refuseEmit = true; const batches = [];
+  const p = agyProfile(root, async (effect, action) => {
+    if (effect.stage === 'emit') { batches.push(effect.delivery_ids); if (refuseEmit) throw new DeliveryAdmissionError('DELIVERY_ADMISSION_REFUSED', 'refused'); }
+    return action();
+  });
+  const conv = randomUUID();
+  const first = openChannel(p, { kind: 'antigravity', conversation_id: conv }), second = openChannel(p, { kind: 'antigravity', conversation_id: conv });
+  const ids = [randomUUID(), randomUUID()];
+  await sendToChannel(p, first.channel_id, ids[0], 'one');
+  await sendToChannel(p, second.channel_id, ids[1], 'two');
+  const inbox = channel => readdirSync(join(p.state_root(), 'steer-channels', channel.channel_id, 'inbox'));
+  const before = [inbox(first), inbox(second)];
+  await assert.rejects(takeAntigravityChannelTexts(p, conv), refused);
+  assert.deepEqual([inbox(first), inbox(second)], before);
+  assert.deepEqual(ids.map((id, index) => channelDeliveryState(p, [first, second][index].channel_id, id)), ['queued', 'queued']);
+  assert.equal(batches[0].length, 2, 'one batch admission for the whole conversation');
+  refuseEmit = false;
+  assert.deepEqual(await takeAntigravityChannelTexts(p, conv), ['one', 'two']);
+  assert.deepEqual(ids.map((id, index) => channelDeliveryState(p, [first, second][index].channel_id, id)), ['emitted', 'emitted']);
+});
+
+test('Antigravity channel: an emit whose outcome is unknown settles the claims as unknown', async t => {
+  noAgy(t);
+  const root = fresh(t);
+  const p = agyProfile(root, async (effect, action) => { if (effect.stage === 'emit') throw new DeliveryAdmissionError('DELIVERY_NATIVE_UNCONFIRMED', 'lost', true); return action(); });
+  const conv = randomUUID();
+  const channel = openChannel(p, { kind: 'antigravity', conversation_id: conv });
+  const id = randomUUID();
+  await sendToChannel(p, channel.channel_id, id, 'text');
+  await assert.rejects(takeAntigravityChannelTexts(p, conv), error => error.outcome_unknown === true);
+  assert.equal(channelDeliveryState(p, channel.channel_id, id), 'unknown');
+});
+
+test('background channel receive refuses required admission instead of printing text outside it', async t => {
+  const root = fresh(t);
+  const p = agyProfile(root, async (_, action) => action());
+  const channel = openChannel(p, null);
+  await assert.rejects(receiveFromChannel(p, channel.channel_id, { wait_ms: 10 }), error => error.delivery_code === 'DELIVERY_ADMISSION_UNSUPPORTED');
+});
+
+test('Antigravity one-shot: wake is admitted; a refused wake fences the stored answer so no hook can deliver it later', async t => {
+  const root = fresh(t), seen = [];
+  const p = agyProfile(root, async (effect, action) => { seen.push(effect.stage); return refuseStage('wake')(effect, action); });
+  const hookRoot = antigravityHookRoot(p), conv = randomUUID(), id = randomUUID();
+  const parent = { kind: 'antigravity', hook_root: hookRoot, conversation_id: conv };
+  prepareAntigravityDelivery(parent, id);
+  await assert.rejects(submitAntigravityParentAnswer(parent, id, 'text', 2000, p, { wake: async () => assert.fail('wake must not run'), pollMs: 10 }), refused);
+  assert.deepEqual(seen, ['queue', 'wake']);
+  const dir = join(hookRoot, 'deliveries', id);
+  assert.equal(existsSync(join(dir, 'answer.json')), false);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'failed.json'), 'utf8')).outcome_unknown, false);
+  assert.deepEqual(await handleAntigravityHook(p, hookEvent('PreInvocation', conv), hookRoot), {});
 });
