@@ -262,7 +262,7 @@ test('resolveAntigravityCli は明示 → PATH → ~/.local/bin の順で解決�
   const pathDir = join(root, 'path-bin');
   mkdirSync(pathDir, { recursive: true });
   writeFileSync(join(pathDir, 'agy'), '');
-  assert.equal(api.resolveAntigravityCli({ home: root, platform: 'darwin', envPath: pathDir }), 'agy');
+  assert.equal(api.resolveAntigravityCli({ home: root, platform: 'darwin', envPath: pathDir }), join(pathDir, 'agy'));
 });
 
 test('sweepAntigravityPending は期限切れの未結合 pending.json だけを掃除し、結合済みや新しい依頼は残す', t => {

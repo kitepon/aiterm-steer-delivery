@@ -7,6 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { CodexDeliveryError, SetupError } from "./errors.js";
 import { liveNodeExecutable } from "./setup-node.js";
+import { pathVariable, resolveAbsoluteOnPath } from "./executable-path.js";
 import { writeHookJson } from "./files.js";
 import { codexHookDirectory, type ProductProfile } from "./profile.js";
 import { windowsPowerShellSync } from "./windows.js";
@@ -72,18 +73,9 @@ export function resolveCodexExecutable(): string | null {
   }
   const fallback = path.join(home, ".local", "bin", "codex");
   if (isUsableAgentExecutableFile(fallback)) return resolveWindowsCodexShim(fallback);
-  // windowsHide: consoleを持たないprocess（切り離した見張り、hookから切り離した処理）から起こすと、隠さない子は窓を一瞬出す。
-  const w = spawnSync(isWin ? "where" : "which", ["codex"], { encoding: "utf8", timeout: 5000, windowsHide: true });
-  if (w.status === 0 && (w.stdout ?? "").trim()) {
-    const found = w.stdout.trim().split(/\r?\n/).filter(Boolean);
-    const ordered = isWin
-      ? [...found.filter((p) => /\.(?:exe|com|cmd|bat)$/i.test(p)), ...found.filter((p) => !/\.(?:exe|com|cmd|bat)$/i.test(p))]
-      : found;
-    for (const resolved of ordered) {
-      if (isUsableAgentExecutableFile(resolved)) return resolveWindowsCodexShim(resolved);
-    }
-  }
-  return null;
+  // where/which are not run: where searches the current directory first. Only absolute PATH directories are read (.exe .com .cmd .bat, then the bare npm shim).
+  const resolved = resolveAbsoluteOnPath("codex", { pathValue: pathVariable(process.env, process.platform), bare: true, isFile: isUsableAgentExecutableFile });
+  return resolved ? resolveWindowsCodexShim(resolved) : null;
 }
 
 /**
@@ -120,20 +112,32 @@ export function desktopBundledCodex(app: string): string | null {
   return layouts.find(file => fs.existsSync(file)) ?? null;
 }
 
-/** macOSの公式Codex Desktopが同梱するCLI。署名と版を確かめる。 */
-export function findDesktopBinary(): string {
-  const search = spawnSync("/usr/bin/mdfind", ["kMDItemCFBundleIdentifier == 'com.openai.codex'"], { encoding: "utf8", timeout: 10_000, windowsHide: true });
-  const candidates = [...new Set(["/Applications/Codex.app", "/Applications/ChatGPT.app", ...(search.status === 0 ? search.stdout.trim().split("\n") : [])])];
+// OpenAI's Developer ID team (macbook, 2026-12: `Developer ID Application: OpenAI OpCo, LLC (2DC432GLL2)`). `codesign --verify --strict` alone passes
+// any self-signed bundle, so the signer is pinned with a code requirement (Apple anchor, Developer ID CA, Developer ID Application leaf, team OU).
+const OPENAI_TEAM_ID = "2DC432GLL2";
+const DEVELOPER_ID_CHAIN = `anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = "${OPENAI_TEAM_ID}"`;
+export const CODEX_DESKTOP_APP_REQUIREMENT = `=identifier "com.openai.codex" and ${DEVELOPER_ID_CHAIN}`;
+export const CODEX_DESKTOP_BINARY_REQUIREMENT = `=${DEVELOPER_ID_CHAIN}`;
+
+type DesktopRun = (file: string, args: string[]) => { status: number | null; stdout?: string | null };
+const runDesktopTool: DesktopRun = (file, args) => spawnSync(file, args, { encoding: "utf8", timeout: 10_000, windowsHide: true });
+
+/** macOSの公式Codex Desktopが同梱するCLI。OpenAIの署名（app と同梱CLIの両方）を、数える前・実行する前に確かめ、版を確かめる。 */
+export function findDesktopBinary(run: DesktopRun = runDesktopTool, versionOf: (binary: string) => string = binary => command(binary, ["--version"])): string {
+  const search = run("/usr/bin/mdfind", ["kMDItemCFBundleIdentifier == 'com.openai.codex'"]);
+  const candidates = [...new Set(["/Applications/Codex.app", "/Applications/ChatGPT.app", ...(search.status === 0 ? (search.stdout ?? "").trim().split("\n") : [])])];
+  const signed = (file: string, requirement: string) => run("/usr/bin/codesign", ["--verify", "--strict", "-R", requirement, file]).status === 0;
   const found = candidates.flatMap(app => {
     const binary = app ? desktopBundledCodex(app) : null;
     if (!binary) return [];
-    const result = spawnSync("/usr/libexec/PlistBuddy", ["-c", "Print:CFBundleIdentifier", path.join(app, "Contents", "Info.plist")], { encoding: "utf8", timeout: 5_000, windowsHide: true });
-    return result.status === 0 && result.stdout.trim() === "com.openai.codex" ? [binary] : [];
+    const result = run("/usr/libexec/PlistBuddy", ["-c", "Print:CFBundleIdentifier", path.join(app, "Contents", "Info.plist")]);
+    if (result.status !== 0 || (result.stdout ?? "").trim() !== "com.openai.codex") return [];
+    // A bundle not signed by OpenAI is neither counted nor run, so it cannot hide or replace the official one.
+    return signed(app, CODEX_DESKTOP_APP_REQUIREMENT) && signed(binary, CODEX_DESKTOP_BINARY_REQUIREMENT) ? [binary] : [];
   });
   if (found.length !== 1) throw new SetupError("codex_desktop_not_identified", "Cannot identify a single Codex Desktop install location");
   const binary = found[0];
-  command("/usr/bin/codesign", ["--verify", "--strict", binary]);
-  const version = command(binary, ["--version"]);
+  const version = versionOf(binary);
   const match = /codex-cli (\d+)\.(\d+)\.(\d+)/.exec(version);
   if (!match || (Number(match[1]) === 0 && Number(match[2]) < 154)) {
     throw new SetupError("codex_version_unsupported", "Steer needs Codex Desktop bundling Codex CLI 0.154 or later");

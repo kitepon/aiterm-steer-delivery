@@ -14,6 +14,7 @@ import { AntigravityDeliveryError } from "./errors.js";
 import { antigravityHookRoot, type ProductProfile } from "./profile.js";
 import { processExists, processIsRunning, readProcessIdentities } from "./process.js";
 import { commandNamesFile } from "./hook-setup.js";
+import { pathVariable, resolveAbsoluteOnPath } from "./executable-path.js";
 
 const deliveryIdSchema = z.uuid();
 const conversationIdSchema = z.uuid();
@@ -353,19 +354,23 @@ export function antigravityConversationActive(hookRoot: string, conversationId: 
   try { return now - fs.statSync(activeFile(hookRoot, conversationId)).mtimeMs < staleMs; } catch { return false; }
 }
 
-/** `agy` 実行先。明示指定 → PATH → ~/.local/bin/agy（Windowsは .exe/.cmd も）の順。 */
-export function resolveAntigravityCli(options: { command?: string; home?: string; platform?: NodeJS.Platform; envPath?: string } = {}): string {
+/**
+ * `agy` 実行先の絶対path。明示指定 → PATHの絶対pathのdirectory → ~/.local/bin/agy（Windowsは .exe/.cmd/.bat も）の順。見つからなければ null。
+ * 素の `agy` は返さない（WindowsはCWDを先に探すので、開いたprojectに置かれたagy.exeが動いてしまう）。
+ */
+export function resolveAntigravityCli(options: { command?: string; home?: string; platform?: NodeJS.Platform; envPath?: string } = {}): string | null {
   if (options.command !== undefined) return options.command;
-  const names = (options.platform ?? process.platform) === "win32" ? ["agy.exe", "agy.cmd", "agy"] : ["agy"];
-  for (const dir of (options.envPath ?? process.env.PATH ?? "").split(path.delimiter).filter(Boolean)) {
-    if (names.some(name => fs.existsSync(path.join(dir, name)))) return "agy";
-  }
+  const platform = options.platform ?? process.platform;
+  const names = platform === "win32" ? ["agy.exe", "agy.cmd", "agy.bat", "agy"] : ["agy"];
+  const onPath = resolveAbsoluteOnPath("agy", { platform, pathValue: options.envPath ?? pathVariable(process.env, platform), bare: true,
+    isFile: file => fs.existsSync(file) });
+  if (onPath) return onPath;
   const localBin = path.join(options.home ?? process.env.HOME ?? homedir(), ".local", "bin");
   for (const name of names) {
     const candidate = path.join(localBin, name);
     if (fs.existsSync(candidate)) return candidate;
   }
-  return "agy";
+  return null;
 }
 
 /**
@@ -375,9 +380,15 @@ export function resolveAntigravityCli(options: { command?: string; home?: string
 export async function wakeAntigravityConversation(conversationId: string, options: { command?: string; env?: NodeJS.ProcessEnv } = {}): Promise<number | undefined> {
   const conv = conversationIdSchema.parse(conversationId);
   return new Promise<number | undefined>((resolve, reject) => {
-    const child = spawn(options.command ?? resolveAntigravityCli(), ["--conversation", conv, "-p", WAKE_TEXT], {
-      stdio: "ignore", windowsHide: true, detached: true, env: options.env ?? process.env,
-    });
+    const unavailable = (reason: string) => new AntigravityDeliveryError("ANTIGRAVITY_CLI_UNAVAILABLE", `Cannot start agy (${reason})`, false);
+    const command = options.command ?? resolveAntigravityCli();
+    if (command === null) { reject(unavailable("not found in an absolute PATH directory")); return; }
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(command, ["--conversation", conv, "-p", WAKE_TEXT], {
+        stdio: "ignore", windowsHide: true, detached: true, env: options.env ?? process.env,
+      });
+    } catch (error) { reject(unavailable((error as Error).message)); return; }
     child.once("error", error => reject(new AntigravityDeliveryError("ANTIGRAVITY_CLI_UNAVAILABLE", `Cannot start agy (${error.message})`, false)));
     child.once("spawn", () => { child.unref(); resolve(child.pid); });
   });

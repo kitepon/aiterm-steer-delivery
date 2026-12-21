@@ -2,6 +2,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import * as path from "node:path";
+import { resolveAbsoluteOnPath } from "./executable-path.js";
 
 export const WINDOWS_POWERSHELL_7_COMMAND = "pwsh.exe";
 export const WINDOWS_POWERSHELL_7_INSTALL = "winget install --id Microsoft.PowerShell --source winget";
@@ -23,11 +24,15 @@ let resolvedDefault: string | null = null;
 
 export function resolveWindowsPowerShell7(probe: WindowsPowerShellProbe = defaultProbe): string {
   if (probe === defaultProbe && resolvedDefault !== null) return resolvedDefault;
-  const located = probe("where.exe", [WINDOWS_POWERSHELL_7_COMMAND]);
-  const resolved = located.stdout?.split(/\r?\n/u)
-    .find(candidate => path.win32.isAbsolute(candidate)
-      && path.win32.basename(candidate).toLowerCase() === WINDOWS_POWERSHELL_7_COMMAND)
-    ?? path.win32.join(process.env.ProgramFiles ?? "C:\\Program Files", "PowerShell", "7", WINDOWS_POWERSHELL_7_COMMAND);
+  const isPwsh = (candidate: string) => path.win32.isAbsolute(candidate)
+    && path.win32.basename(candidate).toLowerCase() === WINDOWS_POWERSHELL_7_COMMAND;
+  // The default never runs where.exe, which searches the current directory first; it reads the absolute PATH directories itself.
+  // An injected probe (tests) keeps its own where.exe answer.
+  const located = probe === defaultProbe
+    ? resolveAbsoluteOnPath(WINDOWS_POWERSHELL_7_COMMAND, { platform: "win32" })
+    : probe("where.exe", [WINDOWS_POWERSHELL_7_COMMAND]).stdout?.split(/\r?\n/u).find(isPwsh);
+  const programFiles = process.env.ProgramFiles && path.win32.isAbsolute(process.env.ProgramFiles) ? process.env.ProgramFiles : "C:\\Program Files";
+  const resolved = located ?? path.win32.join(programFiles, "PowerShell", "7", WINDOWS_POWERSHELL_7_COMMAND);
   const fail = (): never => { throw new PowerShellError(
     `PowerShell 7 is required. Install it through the official Microsoft route: ${WINDOWS_POWERSHELL_7_INSTALL}`,
   ); };
