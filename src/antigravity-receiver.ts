@@ -464,7 +464,9 @@ function fenceAnswer(dir: string, deliveryId: string, error: unknown): "fenced" 
     if ((claimError as NodeJS.ErrnoException).code === "EEXIST") return fs.existsSync(path.join(dir, "emitted.json")) ? "emitted" : "contended";
     throw claimError;
   }
-  if (fs.existsSync(path.join(dir, "emitted.json"))) return "emitted";
+  // The claim can be won after another taker finished and released it: re-check, and never overwrite an existing failed.json.
+  if (fs.existsSync(path.join(dir, "emitted.json"))) { fs.rmSync(path.join(dir, "claim.json"), { force: true }); return "emitted"; }
+  if (fs.existsSync(path.join(dir, "failed.json"))) { fs.rmSync(path.join(dir, "claim.json"), { force: true }); return "contended"; }
   fs.rmSync(path.join(dir, "answer.json"), { force: true });
   const code = (error as { delivery_code?: unknown } | null)?.delivery_code;
   writeJson0600(path.join(dir, "failed.json"), { delivery_id: deliveryId, code: typeof code === "string" ? code : "ANTIGRAVITY_SEND_FAILED",
@@ -549,6 +551,12 @@ async function takeBoundAnswers(profile: ProductProfile, hookRoot: string, conve
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
       throw error;
+    }
+    // Won the claim after another taker finished and released it: it is settled, take nothing and keep its record.
+    if (["emitted.json", "failed.json"].some(name => fs.existsSync(path.join(item.dir, name)))) {
+      fs.rmSync(claimFile, { force: true });
+      indexDrop(convIndex, item.deliveryId);
+      continue;
     }
     try {
       // 本文は戻り値（hookのstdout）でAntigravityへ渡る。stdoutの書き込み失敗までは見えないので、emittedはここで記録する。
